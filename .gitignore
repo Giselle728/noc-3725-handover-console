@@ -1,0 +1,25 @@
+# Maven build output
+target/
+!.mvn/wrapper/maven-wrapper.jar
+
+# IDE and editor files
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+*.swp
+*.swo
+
+# OS files
+.DS_Store
+
+# Environment and secrets
+.env
+.env.*
+
+# Logs and local databases
+*.log
+logs/
+*.mv.db
+*.trace.db
