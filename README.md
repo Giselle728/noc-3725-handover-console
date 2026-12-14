@@ -15,18 +15,19 @@ Spring Boot + H2 embedded database backend and dashboard shell for **NOC-3725**,
   - **R1 Deduplication**: Retains only the single record with the highest `ingest_seq` per `(cell_id, ts)`.
   - **R3 Traffic Calculation**: Orders clean readings by `(cell_id, ts ASC)`; first reading contributes `0` bytes, `current >= previous` adds `current - previous`, counter resets (`current < previous`) add `current`, converted to decimal GB (`/ 1,000,000,000.0`).
   - **R7 PRB Normalization**: Dynamically inspects per-vendor `prb_util` distributions from staged data, normalizes `0..1` vendors (`CHARLIE`) by `* 100.0`, and computes mean PRB across clean readings excluding `NULL`.
+- **Late-Arriving KPI Data Ingestion (`data/kpi_late.csv`)**:
+  - Streams `data/kpi_late.csv` incrementally via `BufferedReader` + Apache Commons CSV without re-reading `kpi_5min.csv` and without any 2-hour lateness cutoff.
+  - Preserves R1 (`(cell_id, ts)` highest `ingest_seq` wins: fills missing gaps, replaces lower-sequence rows, ignores lower/equal-sequence rows idempotently), recalculates R3 traffic deltas for affected cells, and refreshes incident and sleeping-cell detections.
 - **Incident Detection & Maintenance Classification**:
-  - **R4 & R5 Cell-Level Detection**: Marks a cell down only when `avail_sec = 0` (missing readings are not treated as downtime) and creates cell-level incidents for `>= 2` consecutive 5-minute down intervals, breaking streaks on up readings or missing intervals and using exclusive end timestamps.
+  - **R4 & R5 Cell-Level Detection**: Marks a cell down only when `avail_sec = 0` (missing readings are not treated as downtime) and creates cell-level incidents for `>= 3` consecutive 5-minute down intervals (updated from 2 intervals), breaking streaks on up readings or missing intervals and using exclusive end timestamps.
   - **Same-Site Overlap Merging**: Merges overlapping cell-level incidents at the same `site_id` (`nextStart < currentEnd`; adjacent or cross-site intervals are never merged) while preserving affected cell IDs and underlying cell-level incident details.
   - **Planned vs Unplanned Classification**: Converts IST maintenance windows (`Asia/Kolkata`) to UTC and classifies a merged site-level incident as `PLANNED` (linking the matching ticket) only if the entire incident interval falls inside a maintenance window for that site; all other incidents are `UNPLANNED`.
 - **Sleeping-Cell Detection**:
   - Compares Day 2 available intervals (`avail_sec > 0`, excluding `avail_sec = 0` downtime, missing readings, and `decommissioned`/inactive cells) against each cell's Day 1 time-of-day (`HH:mm`) baseline.
   - Excludes naturally low-traffic cells (`day1AvgBytesPerInterval < 25 MB` per 5-minute interval) and defines a normally busy interval as `day1SlotBytes >= max(10 MB, 0.50 * day1AvgBytesPerInterval)`.
-  - Flags active cells with `>= 6` normally busy zero-traffic intervals on Day 2 and daily traffic change `<= -5.0%`, assigning `HIGH` vs `MEDIUM` confidence with Day 1/Day 2 GB and evidence summaries.
+  - Flags active cells with `>= 6` normally busy zero-traffic intervals on Day 2 and daily traffic change `<= -5.0%`, assigning `HIGH` vs `MEDIUM` confidence with Day 1/Day 2 GB, individual streak timestamps, missing Day 2 interval counts, and evidence summaries.
 - **Global JSON Response Contract**: `GlobalApiResponseAdvice` (`ResponseBodyAdvice` + `@RestControllerAdvice`) and `ApiErrorController` guarantee every JSON response—including 4xx/5xx errors—contains top-level `"handover_ref": "NOC-3725"`.
-- **Dashboard Shell**: Static dark NOC shell (`index.html`, `css/styles.css`, `js/app.js`, Chart.js) displaying live `/api/health` diagnostics.
-
-> **Pending Features**: Interactive dashboard visualizations are **not yet implemented** and remain pending for the next milestone.
+- **NOC Handover Telemetry Dashboard**: Bento Telemetry & Split-Screen Inspector frontend (`index.html`, `css/styles.css`, `js/app.js`, Chart.js) wired to all backend APIs with Run Analysis orchestration, searchable/filterable incident & sleeping-cell tables, detailed right-hand inspector, vendor PRB audit, cluster anomaly breakdown, and shift handover summary.
 
 ---
 
@@ -84,6 +85,13 @@ Triggers an idempotent ingestion + post-processing run from `data/`.
 curl -s -X POST "http://localhost:8080/api/pipeline/run?workers=4"
 ```
 
+### `POST /api/pipeline/ingest-late`
+Incrementally streams `data/kpi_late.csv` into `kpi_late_staging` without re-reading `kpi_5min.csv`, applies R1 deduplication against `kpi_clean`, recalculates R3 traffic deltas for affected cells, and reruns incident detection (`>= 3` consecutive down intervals) and sleeping-cell detection.
+
+```bash
+curl -s -X POST http://localhost:8080/api/pipeline/ingest-late
+```
+
 ### `GET /api/pipeline/status`
 Returns the latest pipeline execution state and throughput metrics (`state`, `workers`, `rawRows`, `cleanReadings`, `durationMs`, `rowsPerSecond`).
 
@@ -99,7 +107,7 @@ curl -s http://localhost:8080/api/analytics/summary
 ```
 
 ### `POST /api/incidents/detect`
-Runs R4/R5 incident detection over `kpi_clean`, `cells`, and `maintenance_windows`, merges overlapping same-site incidents, classifies `PLANNED` vs `UNPLANNED` in `Asia/Kolkata`, and persists results to `site_incidents` and `cell_incidents` idempotently.
+Runs R4/R5 incident detection (`>= 3` consecutive down intervals) over `kpi_clean`, `cells`, and `maintenance_windows`, merges overlapping same-site incidents, classifies `PLANNED` vs `UNPLANNED` in `Asia/Kolkata`, and persists results to `site_incidents` and `cell_incidents` idempotently.
 
 ```bash
 curl -s -X POST http://localhost:8080/api/incidents/detect
@@ -120,7 +128,7 @@ curl -s http://localhost:8080/api/incidents/summary
 ```
 
 ### `POST /api/sleeping-cells/detect`
-Runs Day 1 vs Day 2 baseline comparison over active cells in `kpi_clean` and `cells`, excluding missing readings, `avail_sec = 0` downtime, and naturally low-traffic cells, and persists suspects idempotently to `sleeping_cells`.
+Runs Day 1 vs Day 2 baseline comparison over active cells in `kpi_clean` and `cells`, excluding missing readings, `avail_sec = 0` downtime, and naturally low-traffic cells, and persists suspects idempotently to `sleeping_cells` and `sleeping_cell_streaks`.
 
 ```bash
 curl -s -X POST http://localhost:8080/api/sleeping-cells/detect
@@ -156,17 +164,19 @@ Inspecting raw `prb_util` distributions per vendor across `278,449` raw rows (`2
 
 ---
 
-## Current Test & Benchmark Results
+## Current Test, Benchmark & Unlock Results
 
 ### Integration Tests (`mvn test`)
-- **25 / 25 tests passing** (`SleepingCellIntegrationTests`: 9 tests, `IncidentIntegrationTests`: 11 tests, `NocHandoverApplicationTests`: 3 tests, `PipelineIntegrationTests`: 2 tests; 0 failures, 0 errors, 0 skipped).
-- Verified dataset outputs:
-  - **Clean readings**: `272,912`
-  - **Total traffic**: `64,638.78 GB` (`64638.782369536`)
-  - **Mean PRB utilization**: `42.09%` (`42.094682902752915`, excluding `1,418` `NULL` readings)
-  - **Cell-level incidents**: `52`
-  - **Merged site-level incidents**: `30` (`6` `PLANNED`, `24` `UNPLANNED`)
-  - **Sleeping-cell suspects**: `5` (`MH3079-2`, `MH3007-1`, `MH5447-3`, `MH7958-2`, `MH9411-3`)
+- **34 / 34 tests passing** (`LateIngestionIntegrationTests`: 2 tests, `IncidentIntegrationTests`: 12 tests, `SleepingCellIntegrationTests`: 15 tests, `NocHandoverApplicationTests`: 3 tests, `PipelineIntegrationTests`: 2 tests; 0 failures, 0 errors, 0 skipped).
+
+### Verified Dataset Answers (A1–A7)
+- **A1** (Base clean readings): `272,912`
+- **A2** (Base total traffic GB): `64,638.78` (`64638.782369536`)
+- **A3** (Base unplanned incidents under 2-interval rule): `24` (`30` total site incidents, `6` planned)
+- **A4** (Mean normalized PRB %): `42.09` (`42.094682902752915`, excluding `1,418` `NULL` readings)
+- **A5** (Sleeping-cell suspects): `MH3079-2, MH3007-1, MH5447-3, MH7958-2, MH9411-3`
+- **A6** (Updated total traffic GB after `kpi_late.csv`: `99` rows read, `75` inserted, `24` replaced, `0` ignored, `272,987` clean readings): `64,639.69` (`64639.689238725`)
+- **A7** (Updated unplanned incidents after `kpi_late.csv` and `>= 3` consecutive down intervals): `20` (`26` total site incidents, `6` planned, `50` cell-level incidents; includes `MH1899` unplanned site outage)
 
 ### Live Endpoint Benchmark (`java -jar target/noc-3725-0.1.0-SNAPSHOT.jar`)
 
@@ -177,6 +187,14 @@ Inspecting raw `prb_util` distributions per vendor across `278,449` raw rows (`2
 
 ---
 
+## Submission Receipt
+
+```text
+DGP1.eyJ2IjoxLCJyIjoiMjMyMDMyIiwibiI6Ikdpc2VsbGUgRG1lbGxvIiwicyI6MTc5NzIyNzM1ODQ5MCwiYSI6eyJhMSI6IjI3Miw5MTIiLCJhMiI6IjY0LDYzOC43OCIsImEzIjoiMjQiLCJhNCI6IjQyLjA5IiwiYTUiOiJNSDMwNzktMiwgTUgzMDA3LTEsIE1INTQ0Ny0zLCBNSDc5NTgtMiwgTUg5NDExLTMiLCJhNiI6IjY0LDYzOS42OSIsImE3IjoiMjAifSwidCI6eyJhMSI6WzczMzc3MTYsNzMzNzcxNl0sImEyIjpbNzM0NTkxMyw3MzQ1OTEzXSwiYTMiOls3MzU2NDc0LDczNTY0NzRdLCJhNCI6WzczNzE5NzcsNzM3MTk3N10sImE1IjpbNzM4MzU0MCw3MzgzNTQwXSwiYTYiOls3NDA2MTQyLDc0MDYxNDJdLCJhNyI6Wzc0MTU1MjIsNzQxNTUyMl19LCJjciI6NjYzMzYxMCwiZyI6NzQyMTk5Mn0.1hpq8wl
+```
+
+---
+
 ## Project Structure
 
 ```text
@@ -184,6 +202,7 @@ Inspecting raw `prb_util` distributions per vendor across `278,449` raw rows (`2
 ├── data
 │   ├── cells.csv
 │   ├── kpi_5min.csv
+│   ├── kpi_late.csv
 │   └── maintenance.csv
 ├── pom.xml
 ├── README.md
@@ -213,6 +232,7 @@ Inspecting raw `prb_util` distributions per vendor across `278,449` raw rows (`2
     │   │   │   ├── IncidentDetectionResult.java
     │   │   │   ├── IncidentSummary.java
     │   │   │   ├── KpiStagingRow.java
+    │   │   │   ├── LateIngestionResult.java
     │   │   │   ├── MaintenanceRecord.java
     │   │   │   ├── PipelineState.java
     │   │   │   ├── PipelineStatus.java
@@ -220,6 +240,7 @@ Inspecting raw `prb_util` distributions per vendor across `278,449` raw rows (`2
     │   │   │   ├── SiteIncident.java
     │   │   │   ├── SleepingCellConfidence.java
     │   │   │   ├── SleepingCellDetectionResult.java
+    │   │   │   ├── SleepingCellStreak.java
     │   │   │   ├── SleepingCellSummary.java
     │   │   │   ├── SleepingCellSuspect.java
     │   │   │   └── VendorPrbStats.java
@@ -246,6 +267,7 @@ Inspecting raw `prb_util` distributions per vendor across `278,449` raw rows (`2
     └── test
         └── java/com/noc/handover
             ├── IncidentIntegrationTests.java
+            ├── LateIngestionIntegrationTests.java
             ├── NocHandoverApplicationTests.java
             ├── PipelineIntegrationTests.java
             └── SleepingCellIntegrationTests.java
