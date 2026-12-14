@@ -29,6 +29,8 @@ import java.util.Map;
 @Service
 public class IncidentService {
 
+    public static final int MIN_CONSECUTIVE_DOWN_INTERVALS = 3;
+
     private static final Logger log = LoggerFactory.getLogger(IncidentService.class);
     private static final Duration INTERVAL_STEP = Duration.ofMinutes(5);
     private static final ZoneId IST_ZONE = ZoneId.of("Asia/Kolkata");
@@ -105,7 +107,7 @@ public class IncidentService {
 
         for (CellAvailabilityReading reading : readings) {
             if (!reading.cellId().equals(currentCellId)) {
-                if (downCount >= 2) {
+                if (downCount >= MIN_CONSECUTIVE_DOWN_INTERVALS) {
                     drafts.add(buildCellDraft(
                             currentCellId, currentSiteId, currentCluster, currentVendor,
                             streakStart, streakLast, downCount
@@ -122,7 +124,7 @@ public class IncidentService {
 
             boolean isDown = reading.availSec() != null && reading.availSec() == 0;
             if (!isDown) {
-                if (downCount >= 2) {
+                if (downCount >= MIN_CONSECUTIVE_DOWN_INTERVALS) {
                     drafts.add(buildCellDraft(
                             currentCellId, currentSiteId, currentCluster, currentVendor,
                             streakStart, streakLast, downCount
@@ -143,7 +145,7 @@ public class IncidentService {
                 downCount++;
             } else {
                 // Gap != 5 minutes breaks the consecutive-down sequence
-                if (downCount >= 2) {
+                if (downCount >= MIN_CONSECUTIVE_DOWN_INTERVALS) {
                     drafts.add(buildCellDraft(
                             currentCellId, currentSiteId, currentCluster, currentVendor,
                             streakStart, streakLast, downCount
@@ -155,7 +157,7 @@ public class IncidentService {
             }
         }
 
-        if (downCount >= 2) {
+        if (downCount >= MIN_CONSECUTIVE_DOWN_INTERVALS) {
             drafts.add(buildCellDraft(
                     currentCellId, currentSiteId, currentCluster, currentVendor,
                     streakStart, streakLast, downCount

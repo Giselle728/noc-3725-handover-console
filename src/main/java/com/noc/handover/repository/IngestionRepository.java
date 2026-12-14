@@ -7,12 +7,19 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.sql.PreparedStatement;
 import java.sql.Timestamp;
 import java.sql.Types;
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 
 /**
  * JDBC repository managing H2 staging tables, batch ingestion, post-load indexing,
@@ -40,6 +47,13 @@ public class IngestionRepository {
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """;
 
+    private static final String INSERT_LATE_STAGING_SQL = """
+            INSERT INTO kpi_late_staging (
+                ingest_seq, ts, cell_id, dl_bytes_total, prb_util,
+                rrc_conn, drop_calls, call_attempts, avail_sec
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """;
+
     private final JdbcTemplate jdbcTemplate;
 
     public IngestionRepository(JdbcTemplate jdbcTemplate) {
@@ -57,6 +71,7 @@ public class IngestionRepository {
         jdbcTemplate.execute("DELETE FROM sleeping_cells");
         jdbcTemplate.execute("TRUNCATE TABLE kpi_clean");
         jdbcTemplate.execute("TRUNCATE TABLE kpi_staging");
+        jdbcTemplate.execute("TRUNCATE TABLE kpi_late_staging");
         jdbcTemplate.execute("TRUNCATE TABLE cells");
         jdbcTemplate.execute("TRUNCATE TABLE cells_staging");
         jdbcTemplate.execute("TRUNCATE TABLE maintenance_windows");
@@ -112,17 +127,31 @@ public class IngestionRepository {
             return;
         }
         jdbcTemplate.batchUpdate(INSERT_KPI_STAGING_SQL, batch, batch.size(),
-                (PreparedStatement ps, KpiStagingRow row) -> {
-                    ps.setLong(1, row.ingestSeq());
-                    ps.setObject(2, row.ts());
-                    ps.setString(3, row.cellId());
-                    setNullableLong(ps, 4, row.dlBytesTotal());
-                    setNullableDouble(ps, 5, row.prbUtil());
-                    setNullableInt(ps, 6, row.rrcConn());
-                    setNullableInt(ps, 7, row.dropCalls());
-                    setNullableInt(ps, 8, row.callAttempts());
-                    setNullableInt(ps, 9, row.availSec());
-                });
+                IngestionRepository::bindStagingRow);
+    }
+
+    public void prepareLateStaging() {
+        jdbcTemplate.execute("TRUNCATE TABLE kpi_late_staging");
+    }
+
+    public void insertLateStagingBatch(List<KpiStagingRow> batch) {
+        if (batch.isEmpty()) {
+            return;
+        }
+        jdbcTemplate.batchUpdate(INSERT_LATE_STAGING_SQL, batch, batch.size(),
+                IngestionRepository::bindStagingRow);
+    }
+
+    private static void bindStagingRow(PreparedStatement ps, KpiStagingRow row) throws java.sql.SQLException {
+        ps.setLong(1, row.ingestSeq());
+        ps.setObject(2, row.ts());
+        ps.setString(3, row.cellId());
+        setNullableLong(ps, 4, row.dlBytesTotal());
+        setNullableDouble(ps, 5, row.prbUtil());
+        setNullableInt(ps, 6, row.rrcConn());
+        setNullableInt(ps, 7, row.dropCalls());
+        setNullableInt(ps, 8, row.callAttempts());
+        setNullableInt(ps, 9, row.availSec());
     }
 
     /**
@@ -257,6 +286,190 @@ public class IngestionRepository {
         return inserted;
     }
 
+    /**
+     * Applies staged late KPI rows to kpi_clean using R1 (highest ingest_seq wins per (cell_id, ts)),
+     * normalizes prb_util using registered vendor scales, and recalculates R3 traffic deltas
+     * for affected cells without re-reading kpi_5min.csv.
+     */
+    @Transactional
+    public LateApplySummary applyLateStagingToClean() {
+        List<KpiStagingRow> stagedRows = jdbcTemplate.query("""
+                SELECT ingest_seq, ts, cell_id, dl_bytes_total, prb_util,
+                       rrc_conn, drop_calls, call_attempts, avail_sec
+                FROM kpi_late_staging
+                ORDER BY cell_id ASC, ts ASC, ingest_seq DESC
+                """, (rs, rowNum) -> new KpiStagingRow(
+                rs.getLong("ingest_seq"),
+                rs.getObject("ts", OffsetDateTime.class),
+                rs.getString("cell_id"),
+                getNullableLong(rs, "dl_bytes_total"),
+                getNullableDouble(rs, "prb_util"),
+                getNullableInt(rs, "rrc_conn"),
+                getNullableInt(rs, "drop_calls"),
+                getNullableInt(rs, "call_attempts"),
+                getNullableInt(rs, "avail_sec")
+        ));
+
+        long ignoredCount = 0L;
+        Map<CellTsKey, KpiStagingRow> dedupLate = new LinkedHashMap<>();
+        for (KpiStagingRow row : stagedRows) {
+            CellTsKey key = new CellTsKey(row.cellId(), row.ts());
+            if (!dedupLate.containsKey(key)) {
+                dedupLate.put(key, row);
+            } else {
+                // Lower or equal ingest_seq within the late file itself is ignored
+                ignoredCount++;
+            }
+        }
+
+        Map<String, Double> cellScaleFactors = new LinkedHashMap<>();
+        jdbcTemplate.query("""
+                SELECT c.cell_id, COALESCE(vs.scale_factor, 1.0) AS scale_factor
+                FROM cells c
+                LEFT JOIN vendor_prb_scale vs ON vs.vendor = c.vendor
+                """, rs -> {
+            cellScaleFactors.put(rs.getString("cell_id"), rs.getDouble("scale_factor"));
+        });
+
+        List<LateUpsertItem> toInsert = new ArrayList<>();
+        List<LateUpsertItem> toUpdate = new ArrayList<>();
+        Set<String> affectedCells = new TreeSet<>();
+
+        for (KpiStagingRow late : dedupLate.values()) {
+            List<Long> existingSeqs = jdbcTemplate.query(
+                    "SELECT ingest_seq FROM kpi_clean WHERE cell_id = ? AND ts = ?",
+                    (rs, rowNum) -> rs.getLong("ingest_seq"),
+                    late.cellId(),
+                    late.ts()
+            );
+
+            double scaleFactor = cellScaleFactors.getOrDefault(late.cellId(), 1.0);
+            Double prbPct = late.prbUtil() == null ? null : late.prbUtil() * scaleFactor;
+
+            if (existingSeqs.isEmpty()) {
+                toInsert.add(new LateUpsertItem(late, prbPct));
+                affectedCells.add(late.cellId());
+            } else {
+                long existingSeq = existingSeqs.get(0);
+                if (late.ingestSeq() > existingSeq) {
+                    toUpdate.add(new LateUpsertItem(late, prbPct));
+                    affectedCells.add(late.cellId());
+                } else {
+                    ignoredCount++;
+                }
+            }
+        }
+
+        if (!toInsert.isEmpty()) {
+            jdbcTemplate.batchUpdate("""
+                    INSERT INTO kpi_clean (
+                        cell_id, ts, ingest_seq, dl_bytes_total, dl_bytes_delta,
+                        prb_util_raw, prb_util_pct, rrc_conn, drop_calls, call_attempts, avail_sec
+                    ) VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)
+                    """, toInsert, toInsert.size(), (ps, item) -> {
+                KpiStagingRow r = item.row();
+                ps.setString(1, r.cellId());
+                ps.setObject(2, r.ts());
+                ps.setLong(3, r.ingestSeq());
+                setNullableLong(ps, 4, r.dlBytesTotal());
+                setNullableDouble(ps, 5, r.prbUtil());
+                setNullableDouble(ps, 6, item.prbUtilPct());
+                setNullableInt(ps, 7, r.rrcConn());
+                setNullableInt(ps, 8, r.dropCalls());
+                setNullableInt(ps, 9, r.callAttempts());
+                setNullableInt(ps, 10, r.availSec());
+            });
+        }
+
+        if (!toUpdate.isEmpty()) {
+            jdbcTemplate.batchUpdate("""
+                    UPDATE kpi_clean
+                    SET ingest_seq = ?,
+                        dl_bytes_total = ?,
+                        prb_util_raw = ?,
+                        prb_util_pct = ?,
+                        rrc_conn = ?,
+                        drop_calls = ?,
+                        call_attempts = ?,
+                        avail_sec = ?
+                    WHERE cell_id = ? AND ts = ?
+                    """, toUpdate, toUpdate.size(), (ps, item) -> {
+                KpiStagingRow r = item.row();
+                ps.setLong(1, r.ingestSeq());
+                setNullableLong(ps, 2, r.dlBytesTotal());
+                setNullableDouble(ps, 3, r.prbUtil());
+                setNullableDouble(ps, 4, item.prbUtilPct());
+                setNullableInt(ps, 5, r.rrcConn());
+                setNullableInt(ps, 6, r.dropCalls());
+                setNullableInt(ps, 7, r.callAttempts());
+                setNullableInt(ps, 8, r.availSec());
+                ps.setString(9, r.cellId());
+                ps.setObject(10, r.ts());
+            });
+        }
+
+        for (String cellId : affectedCells) {
+            recalculateDeltasForCell(cellId);
+        }
+
+        Long cleanReadings = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM kpi_clean", Long.class);
+        long cleanCount = cleanReadings != null ? cleanReadings : 0L;
+
+        return new LateApplySummary(
+                toInsert.size(),
+                toUpdate.size(),
+                ignoredCount,
+                List.copyOf(affectedCells),
+                cleanCount
+        );
+    }
+
+    private void recalculateDeltasForCell(String cellId) {
+        List<CellCounterRow> rows = jdbcTemplate.query("""
+                SELECT ts, dl_bytes_total, dl_bytes_delta
+                FROM kpi_clean
+                WHERE cell_id = ?
+                ORDER BY ts ASC
+                """, (rs, rowNum) -> new CellCounterRow(
+                rs.getObject("ts", OffsetDateTime.class),
+                getNullableLong(rs, "dl_bytes_total"),
+                rs.getLong("dl_bytes_delta")
+        ), cellId);
+
+        List<DeltaUpdate> updates = new ArrayList<>();
+        Long prevBytes = null;
+        for (int i = 0; i < rows.size(); i++) {
+            CellCounterRow row = rows.get(i);
+            long expectedDelta;
+            if (i == 0 || row.dlBytesTotal() == null || prevBytes == null) {
+                expectedDelta = 0L;
+            } else if (row.dlBytesTotal() >= prevBytes) {
+                expectedDelta = row.dlBytesTotal() - prevBytes;
+            } else {
+                // Counter restart/reset
+                expectedDelta = row.dlBytesTotal();
+            }
+            prevBytes = row.dlBytesTotal();
+
+            if (expectedDelta != row.currentDelta()) {
+                updates.add(new DeltaUpdate(row.ts(), expectedDelta));
+            }
+        }
+
+        if (!updates.isEmpty()) {
+            jdbcTemplate.batchUpdate(
+                    "UPDATE kpi_clean SET dl_bytes_delta = ? WHERE cell_id = ? AND ts = ?",
+                    updates,
+                    updates.size(),
+                    (ps, upd) -> {
+                        ps.setLong(1, upd.delta());
+                        ps.setString(2, cellId);
+                        ps.setObject(3, upd.ts());
+                    }
+            );
+        }
+    }
+
     private static void setNullableLong(PreparedStatement ps, int index, Long value) throws java.sql.SQLException {
         if (value == null) {
             ps.setNull(index, Types.BIGINT);
@@ -281,11 +494,42 @@ public class IngestionRepository {
         }
     }
 
+    private static Long getNullableLong(java.sql.ResultSet rs, String col) throws java.sql.SQLException {
+        long val = rs.getLong(col);
+        return rs.wasNull() ? null : val;
+    }
+
+    private static Integer getNullableInt(java.sql.ResultSet rs, String col) throws java.sql.SQLException {
+        int val = rs.getInt(col);
+        return rs.wasNull() ? null : val;
+    }
+
     private static Double getNullableDouble(java.sql.ResultSet rs, String col) throws java.sql.SQLException {
         double val = rs.getDouble(col);
         return rs.wasNull() ? null : val;
     }
 
     private record VendorScaleDecision(String vendor, double factor, String detectedScale) {
+    }
+
+    private record CellTsKey(String cellId, OffsetDateTime ts) {
+    }
+
+    private record LateUpsertItem(KpiStagingRow row, Double prbUtilPct) {
+    }
+
+    private record CellCounterRow(OffsetDateTime ts, Long dlBytesTotal, long currentDelta) {
+    }
+
+    private record DeltaUpdate(OffsetDateTime ts, long delta) {
+    }
+
+    public record LateApplySummary(
+            long insertedCount,
+            long replacedCount,
+            long ignoredCount,
+            List<String> affectedCells,
+            long cleanReadings
+    ) {
     }
 }

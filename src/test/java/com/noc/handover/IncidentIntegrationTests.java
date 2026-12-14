@@ -46,7 +46,7 @@ class IncidentIntegrationTests {
     }
 
     @Test
-    void twoConsecutiveDownIntervalsCreateIncident() throws Exception {
+    void twoConsecutiveDownIntervalsDoNotCreateIncident() throws Exception {
         insertCell("S1-1", "S1", "CL-01", "ALPHA");
         insertKpi("S1-1", "2026-12-08T01:00:00Z", 0);
         insertKpi("S1-1", "2026-12-08T01:05:00Z", 0);
@@ -54,12 +54,26 @@ class IncidentIntegrationTests {
         mockMvc.perform(post("/api/incidents/detect"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.handover_ref").value("NOC-3725"))
+                .andExpect(jsonPath("$.data.totalCellIncidents").value(0))
+                .andExpect(jsonPath("$.data.totalSiteIncidents").value(0));
+    }
+
+    @Test
+    void threeConsecutiveDownIntervalsCreateIncident() throws Exception {
+        insertCell("S1-1", "S1", "CL-01", "ALPHA");
+        insertKpi("S1-1", "2026-12-08T01:00:00Z", 0);
+        insertKpi("S1-1", "2026-12-08T01:05:00Z", 0);
+        insertKpi("S1-1", "2026-12-08T01:10:00Z", 0);
+
+        mockMvc.perform(post("/api/incidents/detect"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.handover_ref").value("NOC-3725"))
                 .andExpect(jsonPath("$.data.totalCellIncidents").value(1))
                 .andExpect(jsonPath("$.data.totalSiteIncidents").value(1))
                 .andExpect(jsonPath("$.data.incidents[0].startTimestamp").value("2026-12-08T01:00:00Z"))
-                .andExpect(jsonPath("$.data.incidents[0].endTimestamp").value("2026-12-08T01:10:00Z"))
-                .andExpect(jsonPath("$.data.incidents[0].durationMinutes").value(10))
-                .andExpect(jsonPath("$.data.incidents[0].cellIncidents[0].downIntervalCount").value(2));
+                .andExpect(jsonPath("$.data.incidents[0].endTimestamp").value("2026-12-08T01:15:00Z"))
+                .andExpect(jsonPath("$.data.incidents[0].durationMinutes").value(15))
+                .andExpect(jsonPath("$.data.incidents[0].cellIncidents[0].downIntervalCount").value(3));
     }
 
     @Test
@@ -79,24 +93,26 @@ class IncidentIntegrationTests {
     @Test
     void missingIntervalBreaksConsecutiveDownSequence() throws Exception {
         insertCell("S1-1", "S1", "CL-01", "ALPHA");
-        // 01:00 down, 01:05 missing, 01:10 down -> neither is >= 2 consecutive 5-min intervals
+        // 01:00, 01:05 down; 01:10 missing; 01:15, 01:20 down -> neither reaches 3
         insertKpi("S1-1", "2026-12-08T01:00:00Z", 0);
-        insertKpi("S1-1", "2026-12-08T01:10:00Z", 0);
+        insertKpi("S1-1", "2026-12-08T01:05:00Z", 0);
+        insertKpi("S1-1", "2026-12-08T01:15:00Z", 0);
+        insertKpi("S1-1", "2026-12-08T01:20:00Z", 0);
 
         mockMvc.perform(post("/api/incidents/detect"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.totalCellIncidents").value(0))
                 .andExpect(jsonPath("$.data.totalSiteIncidents").value(0));
 
-        // Add 01:15 down -> creates only one 10-min incident [01:10, 01:20)
-        insertKpi("S1-1", "2026-12-08T01:15:00Z", 0);
+        // Add 01:25 down -> creates only one 15-min incident [01:15, 01:30)
+        insertKpi("S1-1", "2026-12-08T01:25:00Z", 0);
 
         mockMvc.perform(post("/api/incidents/detect"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.totalCellIncidents").value(1))
-                .andExpect(jsonPath("$.data.incidents[0].startTimestamp").value("2026-12-08T01:10:00Z"))
-                .andExpect(jsonPath("$.data.incidents[0].endTimestamp").value("2026-12-08T01:20:00Z"))
-                .andExpect(jsonPath("$.data.incidents[0].durationMinutes").value(10));
+                .andExpect(jsonPath("$.data.incidents[0].startTimestamp").value("2026-12-08T01:15:00Z"))
+                .andExpect(jsonPath("$.data.incidents[0].endTimestamp").value("2026-12-08T01:30:00Z"))
+                .andExpect(jsonPath("$.data.incidents[0].durationMinutes").value(15));
     }
 
     @Test
@@ -104,9 +120,11 @@ class IncidentIntegrationTests {
         insertCell("S1-1", "S1", "CL-01", "ALPHA");
         insertKpi("S1-1", "2026-12-08T01:00:00Z", 0);
         insertKpi("S1-1", "2026-12-08T01:05:00Z", 0);
-        insertKpi("S1-1", "2026-12-08T01:10:00Z", 300);
-        insertKpi("S1-1", "2026-12-08T01:15:00Z", 0);
+        insertKpi("S1-1", "2026-12-08T01:10:00Z", 0);
+        insertKpi("S1-1", "2026-12-08T01:15:00Z", 300);
         insertKpi("S1-1", "2026-12-08T01:20:00Z", 0);
+        insertKpi("S1-1", "2026-12-08T01:25:00Z", 0);
+        insertKpi("S1-1", "2026-12-08T01:30:00Z", 0);
 
         mockMvc.perform(post("/api/incidents/detect"))
                 .andExpect(status().isOk())
@@ -120,30 +138,32 @@ class IncidentIntegrationTests {
         insertCell("S1-2", "S1", "CL-01", "BRAVO");
         insertCell("S1-3", "S1", "CL-01", "BRAVO");
 
-        // S1-1: [01:00, 01:15)
+        // S1-1: [01:00, 01:15) (3 intervals)
         insertKpi("S1-1", "2026-12-08T01:00:00Z", 0);
         insertKpi("S1-1", "2026-12-08T01:05:00Z", 0);
         insertKpi("S1-1", "2026-12-08T01:10:00Z", 0);
 
-        // S1-2: [01:10, 01:20) -> overlaps S1-1
+        // S1-2: [01:10, 01:25) (3 intervals) -> overlaps S1-1
         insertKpi("S1-2", "2026-12-08T01:10:00Z", 0);
         insertKpi("S1-2", "2026-12-08T01:15:00Z", 0);
+        insertKpi("S1-2", "2026-12-08T01:20:00Z", 0);
 
-        // S1-3: [01:20, 01:30) -> merely adjacent to merged [01:00, 01:20), must NOT merge
-        insertKpi("S1-3", "2026-12-08T01:20:00Z", 0);
+        // S1-3: [01:25, 01:40) (3 intervals) -> merely adjacent to merged [01:00, 01:25), must NOT merge
         insertKpi("S1-3", "2026-12-08T01:25:00Z", 0);
+        insertKpi("S1-3", "2026-12-08T01:30:00Z", 0);
+        insertKpi("S1-3", "2026-12-08T01:35:00Z", 0);
 
         mockMvc.perform(post("/api/incidents/detect"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.totalCellIncidents").value(3))
                 .andExpect(jsonPath("$.data.totalSiteIncidents").value(2))
                 .andExpect(jsonPath("$.data.incidents[0].startTimestamp").value("2026-12-08T01:00:00Z"))
-                .andExpect(jsonPath("$.data.incidents[0].endTimestamp").value("2026-12-08T01:20:00Z"))
-                .andExpect(jsonPath("$.data.incidents[0].durationMinutes").value(20))
+                .andExpect(jsonPath("$.data.incidents[0].endTimestamp").value("2026-12-08T01:25:00Z"))
+                .andExpect(jsonPath("$.data.incidents[0].durationMinutes").value(25))
                 .andExpect(jsonPath("$.data.incidents[0].affectedCellIds.length()").value(2))
                 .andExpect(jsonPath("$.data.incidents[0].cellIncidents.length()").value(2))
-                .andExpect(jsonPath("$.data.incidents[1].startTimestamp").value("2026-12-08T01:20:00Z"))
-                .andExpect(jsonPath("$.data.incidents[1].endTimestamp").value("2026-12-08T01:30:00Z"))
+                .andExpect(jsonPath("$.data.incidents[1].startTimestamp").value("2026-12-08T01:25:00Z"))
+                .andExpect(jsonPath("$.data.incidents[1].endTimestamp").value("2026-12-08T01:40:00Z"))
                 .andExpect(jsonPath("$.data.incidents[1].affectedCellIds[0]").value("S1-3"));
     }
 
@@ -155,8 +175,10 @@ class IncidentIntegrationTests {
         // Exact same time window at two different sites
         insertKpi("S1-1", "2026-12-08T01:00:00Z", 0);
         insertKpi("S1-1", "2026-12-08T01:05:00Z", 0);
+        insertKpi("S1-1", "2026-12-08T01:10:00Z", 0);
         insertKpi("S2-1", "2026-12-08T01:00:00Z", 0);
         insertKpi("S2-1", "2026-12-08T01:05:00Z", 0);
+        insertKpi("S2-1", "2026-12-08T01:10:00Z", 0);
 
         mockMvc.perform(post("/api/incidents/detect"))
                 .andExpect(status().isOk())
@@ -208,9 +230,10 @@ class IncidentIntegrationTests {
         // Maintenance: 2026-12-08 02:30 to 04:30 IST == 2026-12-07 21:00 to 23:00 UTC (crosses UTC date boundary!)
         insertMaintenance("CHG-IST", "S1", "Fibre re-route", "2026-12-08T02:30", "2026-12-08T04:30");
 
-        // Incident on 2026-12-07T21:15Z .. 21:25Z (inside window after IST->UTC conversion)
+        // Incident on 2026-12-07T21:15Z .. 21:30Z (3 intervals inside window after IST->UTC conversion)
         insertKpi("S1-1", "2026-12-07T21:15:00Z", 0);
         insertKpi("S1-1", "2026-12-07T21:20:00Z", 0);
+        insertKpi("S1-1", "2026-12-07T21:25:00Z", 0);
 
         mockMvc.perform(post("/api/incidents/detect"))
                 .andExpect(status().isOk())
@@ -224,6 +247,7 @@ class IncidentIntegrationTests {
         insertCell("S1-1", "S1", "CL-01", "ALPHA");
         insertKpi("S1-1", "2026-12-08T01:00:00Z", 0);
         insertKpi("S1-1", "2026-12-08T01:05:00Z", 0);
+        insertKpi("S1-1", "2026-12-08T01:10:00Z", 0);
 
         mockMvc.perform(post("/api/incidents/detect"))
                 .andExpect(status().isOk())
@@ -257,18 +281,18 @@ class IncidentIntegrationTests {
                 .andReturn();
 
         JsonNode data = objectMapper.readTree(detectResult.getResponse().getContentAsString()).path("data");
-        assertThat(data.path("totalCellIncidents").asLong()).isEqualTo(52L);
-        assertThat(data.path("totalSiteIncidents").asLong()).isEqualTo(30L);
+        assertThat(data.path("totalCellIncidents").asLong()).isEqualTo(47L);
+        assertThat(data.path("totalSiteIncidents").asLong()).isEqualTo(25L);
         assertThat(data.path("plannedIncidents").asLong()).isEqualTo(6L);
-        assertThat(data.path("unplannedIncidents").asLong()).isEqualTo(24L);
+        assertThat(data.path("unplannedIncidents").asLong()).isEqualTo(19L);
 
         mockMvc.perform(get("/api/incidents/summary"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.handover_ref").value("NOC-3725"))
-                .andExpect(jsonPath("$.data.totalIncidents").value(30))
+                .andExpect(jsonPath("$.data.totalIncidents").value(25))
                 .andExpect(jsonPath("$.data.plannedIncidents").value(6))
-                .andExpect(jsonPath("$.data.unplannedIncidents").value(24))
-                .andExpect(jsonPath("$.data.totalCellIncidents").value(52));
+                .andExpect(jsonPath("$.data.unplannedIncidents").value(19))
+                .andExpect(jsonPath("$.data.totalCellIncidents").value(47));
 
         mockMvc.perform(get("/api/incidents")
                         .param("site", "MH2611")

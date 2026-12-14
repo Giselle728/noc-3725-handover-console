@@ -166,6 +166,92 @@ public class CsvIngestionService {
         }
     }
 
+    public LateIngestionExecution ingestLateKpi() {
+        return ingestLateKpi(dataDir.resolve("kpi_late.csv"));
+    }
+
+    public LateIngestionExecution ingestLateKpi(Path latePath) {
+        if (!running.compareAndSet(false, true)) {
+            throw new PipelineConflictException("Pipeline run is already in progress.");
+        }
+
+        try {
+            verifyReadableFile(latePath);
+            long startNanos = System.nanoTime();
+
+            ingestionRepository.prepareLateStaging();
+
+            long rawRowsRead = 0L;
+            List<KpiStagingRow> batch = new ArrayList<>(BATCH_SIZE);
+            try (BufferedReader reader = Files.newBufferedReader(latePath, StandardCharsets.UTF_8);
+                 CSVParser parser = defaultCsvFormat().parse(reader)) {
+                for (CSVRecord record : parser) {
+                    rawRowsRead++;
+                    batch.add(parseKpiRow(extractRawRecord(record)));
+                    if (batch.size() >= BATCH_SIZE) {
+                        ingestionRepository.insertLateStagingBatch(batch);
+                        batch.clear();
+                    }
+                }
+            }
+            if (!batch.isEmpty()) {
+                ingestionRepository.insertLateStagingBatch(batch);
+                batch.clear();
+            }
+
+            IngestionRepository.LateApplySummary summary = ingestionRepository.applyLateStagingToClean();
+
+            long elapsedNanos = Math.max(1L, System.nanoTime() - startNanos);
+            long durationMs = Math.max(1L, elapsedNanos / 1_000_000L);
+
+            PipelineStatus prev = currentStatus;
+            currentStatus = new PipelineStatus(
+                    PipelineState.COMPLETED,
+                    prev.workers() > 0 ? prev.workers() : 1,
+                    prev.rawRows() + rawRowsRead,
+                    summary.cleanReadings(),
+                    prev.durationMs() + durationMs,
+                    prev.rowsPerSecond(),
+                    prev.startedAt() != null ? prev.startedAt() : Instant.now(),
+                    Instant.now(),
+                    null
+            );
+
+            log.info(
+                    "Late KPI ingestion COMPLETED: file={}, rawRows={}, inserted={}, replaced={}, ignored={}, affectedCells={}, cleanReadings={}, durationMs={}",
+                    latePath.getFileName(), rawRowsRead, summary.insertedCount(), summary.replacedCount(),
+                    summary.ignoredCount(), summary.affectedCells().size(), summary.cleanReadings(), durationMs
+            );
+
+            return new LateIngestionExecution(
+                    latePath.getFileName().toString(),
+                    rawRowsRead,
+                    summary.insertedCount(),
+                    summary.replacedCount(),
+                    summary.ignoredCount(),
+                    summary.affectedCells(),
+                    durationMs,
+                    summary.cleanReadings()
+            );
+        } catch (IOException ex) {
+            throw new IllegalStateException("Failed to read late KPI file: " + ex.getMessage(), ex);
+        } finally {
+            running.set(false);
+        }
+    }
+
+    public record LateIngestionExecution(
+            String file,
+            long rawRowsRead,
+            long insertedCount,
+            long replacedCount,
+            long ignoredCount,
+            List<String> affectedCells,
+            long durationMs,
+            long cleanReadings
+    ) {
+    }
+
     private long streamAndStageKpi(Path kpiPath, int workers)
             throws InterruptedException, ExecutionException {
         BlockingQueue<RawKpiRecord> queue = new ArrayBlockingQueue<>(QUEUE_CAPACITY);
@@ -225,17 +311,7 @@ public class CsvIngestionService {
                 if (aborted.get()) {
                     break;
                 }
-                RawKpiRecord raw = new RawKpiRecord(
-                        record.get("ingest_seq"),
-                        record.get("ts"),
-                        record.get("cell_id"),
-                        record.get("dl_bytes_total"),
-                        record.get("prb_util"),
-                        record.get("rrc_conn"),
-                        record.get("drop_calls"),
-                        record.get("call_attempts"),
-                        record.get("avail_sec")
-                );
+                RawKpiRecord raw = extractRawRecord(record);
                 while (!aborted.get()) {
                     if (queue.offer(raw, 100, TimeUnit.MILLISECONDS)) {
                         rawRowsRead.incrementAndGet();
@@ -329,6 +405,20 @@ public class CsvIngestionService {
             }
         }
         return windows;
+    }
+
+    private static RawKpiRecord extractRawRecord(CSVRecord record) {
+        return new RawKpiRecord(
+                record.get("ingest_seq"),
+                record.get("ts"),
+                record.get("cell_id"),
+                record.get("dl_bytes_total"),
+                record.get("prb_util"),
+                record.get("rrc_conn"),
+                record.get("drop_calls"),
+                record.get("call_attempts"),
+                record.get("avail_sec")
+        );
     }
 
     private KpiStagingRow parseKpiRow(RawKpiRecord raw) {

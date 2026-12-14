@@ -133,3 +133,15 @@ CREATE TABLE IF NOT EXISTS sleeping_cell_streaks (
         FOREIGN KEY (cell_id) REFERENCES sleeping_cells (cell_id)
         ON DELETE CASCADE
 );
+
+CREATE TABLE IF NOT EXISTS kpi_late_staging (
+    ingest_seq BIGINT NOT NULL,
+    ts TIMESTAMP WITH TIME ZONE NOT NULL,
+    cell_id VARCHAR(64) NOT NULL,
+    dl_bytes_total BIGINT,
+    prb_util DOUBLE,
+    rrc_conn INT,
+    drop_calls INT,
+    call_attempts INT,
+    avail_sec INT
+);
