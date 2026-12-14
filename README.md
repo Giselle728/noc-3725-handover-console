@@ -15,10 +15,14 @@ Spring Boot + H2 embedded database backend and dashboard shell for **NOC-3725**,
   - **R1 Deduplication**: Retains only the single record with the highest `ingest_seq` per `(cell_id, ts)`.
   - **R3 Traffic Calculation**: Orders clean readings by `(cell_id, ts ASC)`; first reading contributes `0` bytes, `current >= previous` adds `current - previous`, counter resets (`current < previous`) add `current`, converted to decimal GB (`/ 1,000,000,000.0`).
   - **R7 PRB Normalization**: Dynamically inspects per-vendor `prb_util` distributions from staged data, normalizes `0..1` vendors (`CHARLIE`) by `* 100.0`, and computes mean PRB across clean readings excluding `NULL`.
+- **Incident Detection & Maintenance Classification**:
+  - **R4 & R5 Cell-Level Detection**: Marks a cell down only when `avail_sec = 0` (missing readings are not treated as downtime) and creates cell-level incidents for `>= 2` consecutive 5-minute down intervals, breaking streaks on up readings or missing intervals and using exclusive end timestamps.
+  - **Same-Site Overlap Merging**: Merges overlapping cell-level incidents at the same `site_id` (`nextStart < currentEnd`; adjacent or cross-site intervals are never merged) while preserving affected cell IDs and underlying cell-level incident details.
+  - **Planned vs Unplanned Classification**: Converts IST maintenance windows (`Asia/Kolkata`) to UTC and classifies a merged site-level incident as `PLANNED` (linking the matching ticket) only if the entire incident interval falls inside a maintenance window for that site; all other incidents are `UNPLANNED`.
 - **Global JSON Response Contract**: `GlobalApiResponseAdvice` (`ResponseBodyAdvice` + `@RestControllerAdvice`) and `ApiErrorController` guarantee every JSON response—including 4xx/5xx errors—contains top-level `"handover_ref": "NOC-3725"`.
 - **Dashboard Shell**: Static dark NOC shell (`index.html`, `css/styles.css`, `js/app.js`, Chart.js) displaying live `/api/health` diagnostics.
 
-> **Pending Features**: Incident detection, sleeping-cell detection, and interactive dashboard visualizations are **not yet implemented** and remain pending for upcoming milestones.
+> **Pending Features**: Sleeping-cell detection and interactive dashboard visualizations are **not yet implemented** and remain pending for upcoming milestones.
 
 ---
 
@@ -90,6 +94,27 @@ Returns clean KPI summary metrics (`cleanReadings`, `totalTrafficGb`, `meanPrbPe
 curl -s http://localhost:8080/api/analytics/summary
 ```
 
+### `POST /api/incidents/detect`
+Runs R4/R5 incident detection over `kpi_clean`, `cells`, and `maintenance_windows`, merges overlapping same-site incidents, classifies `PLANNED` vs `UNPLANNED` in `Asia/Kolkata`, and persists results to `site_incidents` and `cell_incidents` idempotently.
+
+```bash
+curl -s -X POST http://localhost:8080/api/incidents/detect
+```
+
+### `GET /api/incidents`
+Retrieves persisted site-level incidents (including `affectedCellIds` and `cellIncidents`). Supports optional query filters: `cluster`, `site`, `vendor`, and `classification` (`PLANNED` or `UNPLANNED`).
+
+```bash
+curl -s "http://localhost:8080/api/incidents?classification=UNPLANNED"
+```
+
+### `GET /api/incidents/summary`
+Retrieves total, planned, unplanned, and cell-level incident counts (with the same optional query filters).
+
+```bash
+curl -s http://localhost:8080/api/incidents/summary
+```
+
 ---
 
 ## PRB Vendor Scale Discrepancy (`data/kpi_5min.csv` + `data/cells.csv`)
@@ -109,11 +134,13 @@ Inspecting raw `prb_util` distributions per vendor across `278,449` raw rows (`2
 ## Current Test & Benchmark Results
 
 ### Integration Tests (`mvn test`)
-- **5 / 5 tests passing** (`NocHandoverApplicationTests`: 3 tests, `PipelineIntegrationTests`: 2 tests; 0 failures, 0 errors, 0 skipped).
+- **16 / 16 tests passing** (`IncidentIntegrationTests`: 11 tests, `NocHandoverApplicationTests`: 3 tests, `PipelineIntegrationTests`: 2 tests; 0 failures, 0 errors, 0 skipped).
 - Verified dataset outputs:
   - **Clean readings**: `272,912`
   - **Total traffic**: `64,638.78 GB` (`64638.782369536`)
   - **Mean PRB utilization**: `42.09%` (`42.094682902752915`, excluding `1,418` `NULL` readings)
+  - **Cell-level incidents**: `52`
+  - **Merged site-level incidents**: `30` (`6` `PLANNED`, `24` `UNPLANNED`)
 
 ### Live Endpoint Benchmark (`java -jar target/noc-3725-0.1.0-SNAPSHOT.jar`)
 
@@ -143,28 +170,37 @@ Inspecting raw `prb_util` distributions per vendor across `278,449` raw rows (`2
     │   │   │   ├── ApiErrorController.java
     │   │   │   ├── GlobalApiResponseAdvice.java
     │   │   │   ├── HealthController.java
+    │   │   │   ├── IncidentController.java
     │   │   │   └── PipelineController.java
     │   │   ├── model
     │   │   │   ├── AnalyticsSummary.java
     │   │   │   ├── ApiError.java
     │   │   │   ├── ApiResponse.java
+    │   │   │   ├── CellAvailabilityReading.java
+    │   │   │   ├── CellIncident.java
     │   │   │   ├── CellRecord.java
     │   │   │   ├── DatasetSpec.java
     │   │   │   ├── HealthStatus.java
+    │   │   │   ├── IncidentClassification.java
+    │   │   │   ├── IncidentDetectionResult.java
+    │   │   │   ├── IncidentSummary.java
     │   │   │   ├── KpiStagingRow.java
     │   │   │   ├── MaintenanceRecord.java
     │   │   │   ├── PipelineState.java
     │   │   │   ├── PipelineStatus.java
     │   │   │   ├── RawKpiRecord.java
+    │   │   │   ├── SiteIncident.java
     │   │   │   └── VendorPrbStats.java
     │   │   ├── repository
     │   │   │   ├── AnalyticsRepository.java
     │   │   │   ├── HealthRepository.java
+    │   │   │   ├── IncidentRepository.java
     │   │   │   └── IngestionRepository.java
     │   │   └── service
     │   │       ├── AnalyticsService.java
     │   │       ├── CsvIngestionService.java
     │   │       ├── HealthService.java
+    │   │       ├── IncidentService.java
     │   │       └── PipelineConflictException.java
     │   └── resources
     │       ├── application.properties
@@ -175,6 +211,7 @@ Inspecting raw `prb_util` distributions per vendor across `278,449` raw rows (`2
     │           └── js/app.js
     └── test
         └── java/com/noc/handover
+            ├── IncidentIntegrationTests.java
             ├── NocHandoverApplicationTests.java
             └── PipelineIntegrationTests.java
 ```
