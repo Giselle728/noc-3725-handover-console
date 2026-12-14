@@ -3,121 +3,268 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>NOC-3725 | Night-Shift Handover Dashboard</title>
-    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230f172a'/%3E%3Ccircle cx='16' cy='16' r='7' fill='%2338bdf8'/%3E%3C/svg%3E">
+    <title>NOC-3725 | Night Shift Handover Console</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230f172a'/%3E%3Ccircle cx='16' cy='16' r='7' fill='%2322d3ee'/%3E%3C/svg%3E">
     <link rel="stylesheet" href="/css/styles.css">
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js" defer></script>
     <script src="/js/app.js" defer></script>
 </head>
 <body>
-<div class="app-shell">
+<div class="console-shell">
+    <!-- 1. Top Navigation -->
     <header class="topbar">
-        <div class="brand">
-            <span class="brand-badge">NOC-3725</span>
-            <div>
-                <h1>Network Operations Centre</h1>
-                <p class="subtitle">Night-Shift Handover Dashboard</p>
+        <div class="topbar-left">
+            <span class="ref-badge" id="nav-handover-ref">NOC-3725</span>
+            <div class="brand-text">
+                <h1>NOC-3725 Night Shift Handover Console</h1>
+                <span class="shift-label">Shift Handover &middot; RAN Observability &amp; Incident Triage</span>
             </div>
         </div>
 
-        <div class="topbar-controls">
-            <div class="status-pill" id="health-pill" data-state="loading">
-                <span class="status-dot"></span>
-                <span id="health-pill-text">Checking system health...</span>
+        <div class="topbar-right">
+            <div class="status-cluster">
+                <div class="status-chip" id="health-chip" data-tone="neutral">
+                    <span class="dot"></span>
+                    <span id="health-chip-text">System: Checking...</span>
+                </div>
+                <div class="status-chip" id="pipeline-chip" data-tone="neutral">
+                    <span class="dot"></span>
+                    <span id="pipeline-chip-text">Pipeline: IDLE</span>
+                </div>
+                <div class="timestamp-chip">
+                    <span class="meta-label">Last Analysis:</span>
+                    <span class="mono" id="last-analysis-ts">Not run</span>
+                </div>
             </div>
-            <button type="button" class="btn-secondary" id="refresh-health-btn">
-                Refresh Health
-            </button>
+
+            <div class="run-controls">
+                <label class="worker-select-wrap" for="worker-count">
+                    <span>Workers</span>
+                    <select id="worker-count" aria-label="Pipeline worker threads">
+                        <option value="4" selected>4</option>
+                        <option value="1">1</option>
+                    </select>
+                </label>
+                <button type="button" class="btn-primary" id="run-analysis-btn">
+                    Run Analysis
+                </button>
+            </div>
         </div>
     </header>
 
-    <main class="main-content">
-        <section class="summary-grid" aria-label="System Status Overview">
-            <article class="card metric-card">
-                <div class="card-label">Handover Reference</div>
-                <div class="card-value mono" id="handover-ref">--</div>
-                <div class="card-meta">Global API response tag</div>
+    <!-- Status / Error / Progress Banner -->
+    <div class="banner hidden" id="global-banner" role="status" aria-live="polite">
+        <span id="global-banner-text"></span>
+        <button type="button" class="banner-close" id="banner-close-btn" aria-label="Dismiss">&times;</button>
+    </div>
+
+    <main class="dashboard-main">
+        <!-- 2. Bento Telemetry Overview -->
+        <section class="bento-grid" aria-label="Bento Telemetry Overview">
+            <article class="bento-card kpi-card">
+                <div class="kpi-label">Active Cells</div>
+                <div class="kpi-value tabular" id="kpi-total-cells">--</div>
+                <div class="kpi-sub" id="kpi-total-cells-sub">Awaiting sleeping-cell scan</div>
             </article>
 
-            <article class="card metric-card">
-                <div class="card-label">Application Status</div>
-                <div class="card-value" id="app-status">--</div>
-                <div class="card-meta" id="health-timestamp">Last checked: --</div>
+            <article class="bento-card kpi-card">
+                <div class="kpi-label">KPI Readings Processed</div>
+                <div class="kpi-value tabular" id="kpi-readings">--</div>
+                <div class="kpi-sub" id="kpi-readings-sub">Deduplicated clean readings</div>
             </article>
 
-            <article class="card metric-card">
-                <div class="card-label">H2 Embedded Database</div>
-                <div class="card-value" id="db-status">--</div>
-                <div class="card-meta">JDBC connectivity check</div>
+            <article class="bento-card kpi-card">
+                <div class="kpi-label">Site Incidents</div>
+                <div class="kpi-value tabular" id="kpi-incidents">--</div>
+                <div class="kpi-sub" id="kpi-incidents-sub">Merged from cell outages</div>
             </article>
 
-            <article class="card metric-card">
-                <div class="card-label">Analytics Pipeline</div>
-                <div class="card-value muted-value">Standby</div>
-                <div class="card-meta">Awaiting CSV ingestion implementation</div>
+            <article class="bento-card kpi-card alert-card">
+                <div class="kpi-label">Unplanned Incidents</div>
+                <div class="kpi-value tabular tone-danger" id="kpi-unplanned">--</div>
+                <div class="kpi-sub" id="kpi-unplanned-sub">Outside maintenance windows</div>
+            </article>
+
+            <article class="bento-card kpi-card alert-card">
+                <div class="kpi-label">Sleeping-Cell Suspects</div>
+                <div class="kpi-value tabular tone-danger" id="kpi-sleeping">--</div>
+                <div class="kpi-sub" id="kpi-sleeping-sub">Zero traffic while available</div>
+            </article>
+
+            <article class="bento-card kpi-card">
+                <div class="kpi-label">Mean PRB Utilization</div>
+                <div class="kpi-value tabular tone-cyan" id="kpi-prb">--</div>
+                <div class="kpi-sub" id="kpi-prb-sub">Normalized 0–100% scale</div>
+            </article>
+
+            <article class="bento-card kpi-card">
+                <div class="kpi-label">Total Traffic Volume</div>
+                <div class="kpi-value tabular tone-cyan" id="kpi-traffic">--</div>
+                <div class="kpi-sub" id="kpi-traffic-sub">Decimal GB across clean readings</div>
+            </article>
+
+            <article class="bento-card health-viz-card">
+                <div class="card-head-compact">
+                    <div>
+                        <div class="kpi-label">Network Health Breakdown</div>
+                        <div class="kpi-sub" id="health-viz-sub">Run analysis to compute cell distribution</div>
+                    </div>
+                    <span class="tag-pill" id="health-db-tag">H2: --</span>
+                </div>
+                <div class="mini-chart-wrap">
+                    <canvas id="network-health-chart"></canvas>
+                </div>
             </article>
         </section>
 
-        <section class="panel-grid">
-            <article class="card">
-                <div class="card-header">
-                    <div>
-                        <h2>Expected CSV Data Sources</h2>
-                        <p class="card-subtitle">Required input files for night-shift handover processing</p>
+        <!-- 3. Split-Screen Inspector -->
+        <section class="split-inspector" aria-label="Split-Screen Inspector">
+            <!-- Left Panel: Searchable, Filterable Tables -->
+            <div class="bento-card panel-left">
+                <div class="panel-toolbar">
+                    <div class="tab-group" role="tablist" aria-label="Anomaly Views">
+                        <button type="button" class="tab-btn active" id="tab-incidents" role="tab" aria-selected="true">
+                            Incidents <span class="tab-count" id="tab-incidents-count">0</span>
+                        </button>
+                        <button type="button" class="tab-btn" id="tab-sleeping" role="tab" aria-selected="false">
+                            Sleeping Cells <span class="tab-count" id="tab-sleeping-count">0</span>
+                        </button>
                     </div>
-                    <span class="tag">Apache Commons CSV</span>
-                </div>
-                <div class="dataset-list" id="dataset-list">
-                    <div class="empty-note">Loading expected dataset definitions from <code>/api/health</code>...</div>
-                </div>
-            </article>
 
-            <article class="card">
-                <div class="card-header">
-                    <div>
-                        <h2>Health Endpoint Diagnostics</h2>
-                        <p class="card-subtitle">Live JSON payload from <code>GET /api/health</code></p>
+                    <div class="filters-row">
+                        <input type="search" id="search-input" class="filter-control search-box"
+                               placeholder="Search ID, cell, site, ticket..." aria-label="Search records">
+                        <select id="filter-cluster" class="filter-control" aria-label="Filter by cluster">
+                            <option value="">All Clusters</option>
+                        </select>
+                        <select id="filter-vendor" class="filter-control" aria-label="Filter by vendor">
+                            <option value="">All Vendors</option>
+                            <option value="ALPHA">ALPHA</option>
+                            <option value="BRAVO">BRAVO</option>
+                            <option value="CHARLIE">CHARLIE</option>
+                        </select>
+                        <input type="text" id="filter-site" class="filter-control site-input"
+                               placeholder="Site ID..." aria-label="Filter by site ID">
+                        <select id="filter-classification" class="filter-control" aria-label="Filter by classification">
+                            <option value="">All Classes</option>
+                            <option value="UNPLANNED">UNPLANNED</option>
+                            <option value="PLANNED">PLANNED</option>
+                        </select>
+                        <button type="button" class="btn-ghost" id="clear-filters-btn">Reset</button>
                     </div>
-                    <span class="tag">JSON</span>
                 </div>
-                <pre class="json-viewer" id="health-json">Waiting for response...</pre>
-            </article>
+
+                <div class="table-container" id="left-table-container">
+                    <div class="state-box" id="left-state-box">
+                        Run Analysis to ingest CSV datasets and detect incidents &amp; sleeping cells.
+                    </div>
+                    <table class="data-table hidden" id="incidents-table">
+                        <thead>
+                        <tr>
+                            <th>Incident</th>
+                            <th>Site</th>
+                            <th>Cluster</th>
+                            <th>Vendor</th>
+                            <th>Window (UTC)</th>
+                            <th>Dur</th>
+                            <th>Cells</th>
+                            <th>Class</th>
+                        </tr>
+                        </thead>
+                        <tbody id="incidents-tbody"></tbody>
+                    </table>
+
+                    <table class="data-table hidden" id="sleeping-table">
+                        <thead>
+                        <tr>
+                            <th>Cell ID</th>
+                            <th>Site</th>
+                            <th>Cluster</th>
+                            <th>Vendor</th>
+                            <th>Day 1 GB</th>
+                            <th>Day 2 GB</th>
+                            <th>Change</th>
+                            <th>Busy Zeros</th>
+                            <th>Conf</th>
+                        </tr>
+                        </thead>
+                        <tbody id="sleeping-tbody"></tbody>
+                    </table>
+                </div>
+            </div>
+
+            <!-- Right Panel: Detailed Inspector -->
+            <aside class="bento-card panel-right" aria-label="Selected Item Inspector">
+                <div class="inspector-header">
+                    <div>
+                        <span class="kpi-label" id="inspector-kicker">Inspector</span>
+                        <h2 id="inspector-title">Select an incident or sleeping cell</h2>
+                    </div>
+                    <span class="badge hidden" id="inspector-badge"></span>
+                </div>
+
+                <div id="inspector-empty" class="state-box">
+                    Click any row in the left panel to inspect timestamps, affected cells, streaks, and evidence.
+                </div>
+
+                <div id="inspector-content" class="inspector-body hidden"></div>
+            </aside>
         </section>
 
-        <section class="charts-grid" aria-label="Visualization Shell">
-            <article class="card chart-card">
-                <div class="card-header">
+        <!-- 4. Analytics Section -->
+        <section class="analytics-grid" aria-label="Analytics and Handover Summary">
+            <article class="bento-card analytics-card">
+                <div class="card-head-compact">
                     <div>
-                        <h2>5-Minute KPI Trend Shell</h2>
-                        <p class="card-subtitle">Source: <code>kpi_5min.csv</code> &mdash; awaiting data ingestion</p>
+                        <h3>Vendor PRB Utilization &amp; Scale Audit</h3>
+                        <p class="card-subtitle">Normalized mean &amp; raw percentiles from <code>/api/analytics/summary</code></p>
                     </div>
-                    <span class="tag">Chart.js</span>
+                    <span class="tag-pill">Chart.js</span>
                 </div>
                 <div class="chart-stage">
-                    <canvas id="kpi-trend-chart"></canvas>
-                    <div class="chart-empty-overlay">No telemetry ingested yet</div>
+                    <canvas id="vendor-prb-chart"></canvas>
+                    <div class="chart-empty" id="vendor-chart-empty">No analytics data loaded</div>
                 </div>
+                <div class="mini-table-wrap" id="vendor-stats-table-wrap"></div>
             </article>
 
-            <article class="card chart-card">
-                <div class="card-header">
+            <article class="bento-card analytics-card">
+                <div class="card-head-compact">
                     <div>
-                        <h2>Cell &amp; Maintenance Impact Shell</h2>
-                        <p class="card-subtitle">Sources: <code>cells.csv</code>, <code>maintenance.csv</code> &mdash; awaiting data ingestion</p>
+                        <h3>Cluster Anomaly &amp; Cell Impact Status</h3>
+                        <p class="card-subtitle">Cluster-level view of site outages and sleeping-cell suspects</p>
                     </div>
-                    <span class="tag">Chart.js</span>
+                    <span class="tag-pill">Clusters</span>
                 </div>
                 <div class="chart-stage">
-                    <canvas id="maintenance-impact-chart"></canvas>
-                    <div class="chart-empty-overlay">No maintenance or cell inventory ingested yet</div>
+                    <canvas id="cluster-impact-chart"></canvas>
+                    <div class="chart-empty" id="cluster-chart-empty">No cluster anomaly data loaded</div>
+                </div>
+                <div class="cluster-grid" id="cluster-status-grid"></div>
+            </article>
+
+            <article class="bento-card analytics-card handover-card">
+                <div class="card-head-compact">
+                    <div>
+                        <h3>Shift Handover Summary</h3>
+                        <p class="card-subtitle">Live operational brief &middot; <span class="mono" id="summary-ref">NOC-3725</span></p>
+                    </div>
+                    <span class="tag-pill" id="summary-status-tag">STANDBY</span>
+                </div>
+                <div class="handover-brief" id="handover-summary-body">
+                    <div class="state-box">Run Analysis to populate the night-shift handover summary.</div>
                 </div>
             </article>
         </section>
     </main>
 
     <footer class="footer">
-        <span>NOC-3725 Night-Shift Handover Shell</span>
-        <span>H2 Console: <a href="/h2-console" target="_blank" rel="noopener noreferrer">/h2-console</a> &middot; Health API: <a href="/api/health" target="_blank" rel="noopener noreferrer">/api/health</a></span>
+        <span>NOC-3725 Night Shift Handover Console &middot; Handover Ref: <strong class="mono" id="footer-ref">NOC-3725</strong></span>
+        <span>
+            <a href="/api/health" target="_blank" rel="noopener noreferrer">/api/health</a> &middot;
+            <a href="/api/analytics/summary" target="_blank" rel="noopener noreferrer">/api/analytics/summary</a> &middot;
+            <a href="/h2-console" target="_blank" rel="noopener noreferrer">/h2-console</a>
+        </span>
     </footer>
 </div>
 </body>
