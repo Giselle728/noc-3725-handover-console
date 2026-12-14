@@ -53,6 +53,8 @@ public class IngestionRepository {
         jdbcTemplate.execute("DROP INDEX IF EXISTS idx_kpi_staging_dedup");
         jdbcTemplate.execute("DELETE FROM cell_incidents");
         jdbcTemplate.execute("DELETE FROM site_incidents");
+        jdbcTemplate.execute("DELETE FROM sleeping_cell_streaks");
+        jdbcTemplate.execute("DELETE FROM sleeping_cells");
         jdbcTemplate.execute("TRUNCATE TABLE kpi_clean");
         jdbcTemplate.execute("TRUNCATE TABLE kpi_staging");
         jdbcTemplate.execute("TRUNCATE TABLE cells");

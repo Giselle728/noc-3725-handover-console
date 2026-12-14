@@ -19,10 +19,14 @@ Spring Boot + H2 embedded database backend and dashboard shell for **NOC-3725**,
   - **R4 & R5 Cell-Level Detection**: Marks a cell down only when `avail_sec = 0` (missing readings are not treated as downtime) and creates cell-level incidents for `>= 2` consecutive 5-minute down intervals, breaking streaks on up readings or missing intervals and using exclusive end timestamps.
   - **Same-Site Overlap Merging**: Merges overlapping cell-level incidents at the same `site_id` (`nextStart < currentEnd`; adjacent or cross-site intervals are never merged) while preserving affected cell IDs and underlying cell-level incident details.
   - **Planned vs Unplanned Classification**: Converts IST maintenance windows (`Asia/Kolkata`) to UTC and classifies a merged site-level incident as `PLANNED` (linking the matching ticket) only if the entire incident interval falls inside a maintenance window for that site; all other incidents are `UNPLANNED`.
+- **Sleeping-Cell Detection**:
+  - Compares Day 2 available intervals (`avail_sec > 0`, excluding `avail_sec = 0` downtime, missing readings, and `decommissioned`/inactive cells) against each cell's Day 1 time-of-day (`HH:mm`) baseline.
+  - Excludes naturally low-traffic cells (`day1AvgBytesPerInterval < 25 MB` per 5-minute interval) and defines a normally busy interval as `day1SlotBytes >= max(10 MB, 0.50 * day1AvgBytesPerInterval)`.
+  - Flags active cells with `>= 6` normally busy zero-traffic intervals on Day 2 and daily traffic change `<= -5.0%`, assigning `HIGH` vs `MEDIUM` confidence with Day 1/Day 2 GB and evidence summaries.
 - **Global JSON Response Contract**: `GlobalApiResponseAdvice` (`ResponseBodyAdvice` + `@RestControllerAdvice`) and `ApiErrorController` guarantee every JSON response—including 4xx/5xx errors—contains top-level `"handover_ref": "NOC-3725"`.
 - **Dashboard Shell**: Static dark NOC shell (`index.html`, `css/styles.css`, `js/app.js`, Chart.js) displaying live `/api/health` diagnostics.
 
-> **Pending Features**: Sleeping-cell detection and interactive dashboard visualizations are **not yet implemented** and remain pending for upcoming milestones.
+> **Pending Features**: Interactive dashboard visualizations are **not yet implemented** and remain pending for the next milestone.
 
 ---
 
@@ -115,6 +119,27 @@ Retrieves total, planned, unplanned, and cell-level incident counts (with the sa
 curl -s http://localhost:8080/api/incidents/summary
 ```
 
+### `POST /api/sleeping-cells/detect`
+Runs Day 1 vs Day 2 baseline comparison over active cells in `kpi_clean` and `cells`, excluding missing readings, `avail_sec = 0` downtime, and naturally low-traffic cells, and persists suspects idempotently to `sleeping_cells`.
+
+```bash
+curl -s -X POST http://localhost:8080/api/sleeping-cells/detect
+```
+
+### `GET /api/sleeping-cells`
+Retrieves persisted sleeping-cell suspects ordered by busy zero-traffic intervals descending. Supports optional query filters: `cluster`, `site`, and `vendor`.
+
+```bash
+curl -s "http://localhost:8080/api/sleeping-cells?vendor=ALPHA"
+```
+
+### `GET /api/sleeping-cells/summary`
+Retrieves aggregated sleeping-cell counts (`totalSuspects`, `highConfidenceCount`, `mediumConfidenceCount`, `avgTrafficChangePercent`, `totalBusyZeroIntervals`, `vendorBreakdown`) with the same optional filters.
+
+```bash
+curl -s http://localhost:8080/api/sleeping-cells/summary
+```
+
 ---
 
 ## PRB Vendor Scale Discrepancy (`data/kpi_5min.csv` + `data/cells.csv`)
@@ -134,13 +159,14 @@ Inspecting raw `prb_util` distributions per vendor across `278,449` raw rows (`2
 ## Current Test & Benchmark Results
 
 ### Integration Tests (`mvn test`)
-- **16 / 16 tests passing** (`IncidentIntegrationTests`: 11 tests, `NocHandoverApplicationTests`: 3 tests, `PipelineIntegrationTests`: 2 tests; 0 failures, 0 errors, 0 skipped).
+- **25 / 25 tests passing** (`SleepingCellIntegrationTests`: 9 tests, `IncidentIntegrationTests`: 11 tests, `NocHandoverApplicationTests`: 3 tests, `PipelineIntegrationTests`: 2 tests; 0 failures, 0 errors, 0 skipped).
 - Verified dataset outputs:
   - **Clean readings**: `272,912`
   - **Total traffic**: `64,638.78 GB` (`64638.782369536`)
   - **Mean PRB utilization**: `42.09%` (`42.094682902752915`, excluding `1,418` `NULL` readings)
   - **Cell-level incidents**: `52`
   - **Merged site-level incidents**: `30` (`6` `PLANNED`, `24` `UNPLANNED`)
+  - **Sleeping-cell suspects**: `5` (`MH3079-2`, `MH3007-1`, `MH5447-3`, `MH7958-2`, `MH9411-3`)
 
 ### Live Endpoint Benchmark (`java -jar target/noc-3725-0.1.0-SNAPSHOT.jar`)
 
@@ -171,7 +197,8 @@ Inspecting raw `prb_util` distributions per vendor across `278,449` raw rows (`2
     │   │   │   ├── GlobalApiResponseAdvice.java
     │   │   │   ├── HealthController.java
     │   │   │   ├── IncidentController.java
-    │   │   │   └── PipelineController.java
+    │   │   │   ├── PipelineController.java
+    │   │   │   └── SleepingCellController.java
     │   │   ├── model
     │   │   │   ├── AnalyticsSummary.java
     │   │   │   ├── ApiError.java
@@ -179,6 +206,7 @@ Inspecting raw `prb_util` distributions per vendor across `278,449` raw rows (`2
     │   │   │   ├── CellAvailabilityReading.java
     │   │   │   ├── CellIncident.java
     │   │   │   ├── CellRecord.java
+    │   │   │   ├── CellTrafficReading.java
     │   │   │   ├── DatasetSpec.java
     │   │   │   ├── HealthStatus.java
     │   │   │   ├── IncidentClassification.java
@@ -190,18 +218,24 @@ Inspecting raw `prb_util` distributions per vendor across `278,449` raw rows (`2
     │   │   │   ├── PipelineStatus.java
     │   │   │   ├── RawKpiRecord.java
     │   │   │   ├── SiteIncident.java
+    │   │   │   ├── SleepingCellConfidence.java
+    │   │   │   ├── SleepingCellDetectionResult.java
+    │   │   │   ├── SleepingCellSummary.java
+    │   │   │   ├── SleepingCellSuspect.java
     │   │   │   └── VendorPrbStats.java
     │   │   ├── repository
     │   │   │   ├── AnalyticsRepository.java
     │   │   │   ├── HealthRepository.java
     │   │   │   ├── IncidentRepository.java
-    │   │   │   └── IngestionRepository.java
+    │   │   │   ├── IngestionRepository.java
+    │   │   │   └── SleepingCellRepository.java
     │   │   └── service
     │   │       ├── AnalyticsService.java
     │   │       ├── CsvIngestionService.java
     │   │       ├── HealthService.java
     │   │       ├── IncidentService.java
-    │   │       └── PipelineConflictException.java
+    │   │       ├── PipelineConflictException.java
+    │   │       └── SleepingCellService.java
     │   └── resources
     │       ├── application.properties
     │       ├── schema.sql
@@ -213,5 +247,6 @@ Inspecting raw `prb_util` distributions per vendor across `278,449` raw rows (`2
         └── java/com/noc/handover
             ├── IncidentIntegrationTests.java
             ├── NocHandoverApplicationTests.java
-            └── PipelineIntegrationTests.java
+            ├── PipelineIntegrationTests.java
+            └── SleepingCellIntegrationTests.java
 ```
