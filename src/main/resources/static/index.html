@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>NOC-3725 | Night Shift Handover Console</title>
+    <title>NOC-3725 | Night Shift Handover Observability Console</title>
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230f172a'/%3E%3Ccircle cx='16' cy='16' r='7' fill='%2322d3ee'/%3E%3C/svg%3E">
     <link rel="stylesheet" href="/css/styles.css">
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js" defer></script>
@@ -11,13 +11,13 @@
 </head>
 <body>
 <div class="console-shell">
-    <!-- 1. Top Navigation -->
-    <header class="topbar">
+    <!-- 1. Top Navigation & Pipeline Status -->
+    <header class="topbar no-print">
         <div class="topbar-left">
             <span class="ref-badge" id="nav-handover-ref">NOC-3725</span>
             <div class="brand-text">
                 <h1>NOC-3725 Night Shift Handover Console</h1>
-                <span class="shift-label">Shift Handover &middot; RAN Observability &amp; Incident Triage</span>
+                <span class="shift-label">Network Observability &middot; RAN Outage &amp; Sleeping-Cell Triage</span>
             </div>
         </div>
 
@@ -45,6 +45,9 @@
                         <option value="1">1</option>
                     </select>
                 </label>
+                <button type="button" class="btn-secondary" id="ingest-late-btn" title="Stream data/kpi_late.csv without re-reading kpi_5min.csv">
+                    Ingest Late CSV
+                </button>
                 <button type="button" class="btn-primary" id="run-analysis-btn">
                     Run Analysis
                 </button>
@@ -52,86 +55,237 @@
         </div>
     </header>
 
+    <!-- Print Header (visible only when printing) -->
+    <div class="print-only print-header">
+        <h1>NOC-3725 Night Shift Handover Report</h1>
+        <p id="print-meta">Generated from live telemetry</p>
+    </div>
+
     <!-- Status / Error / Progress Banner -->
-    <div class="banner hidden" id="global-banner" role="status" aria-live="polite">
+    <div class="banner hidden no-print" id="global-banner" role="status" aria-live="polite">
         <span id="global-banner-text"></span>
         <button type="button" class="banner-close" id="banner-close-btn" aria-label="Dismiss">&times;</button>
     </div>
 
     <main class="dashboard-main">
-        <!-- 2. Bento Telemetry Overview -->
-        <section class="bento-grid" aria-label="Bento Telemetry Overview">
-            <article class="bento-card kpi-card">
-                <div class="kpi-label">Active Cells</div>
-                <div class="kpi-value tabular" id="kpi-total-cells">--</div>
-                <div class="kpi-sub" id="kpi-total-cells-sub">Awaiting sleeping-cell scan</div>
-            </article>
-
-            <article class="bento-card kpi-card">
-                <div class="kpi-label">KPI Readings Processed</div>
-                <div class="kpi-value tabular" id="kpi-readings">--</div>
-                <div class="kpi-sub" id="kpi-readings-sub">Deduplicated clean readings</div>
-            </article>
-
-            <article class="bento-card kpi-card">
-                <div class="kpi-label">Site Incidents</div>
-                <div class="kpi-value tabular" id="kpi-incidents">--</div>
-                <div class="kpi-sub" id="kpi-incidents-sub">Merged from cell outages</div>
-            </article>
-
-            <article class="bento-card kpi-card alert-card">
-                <div class="kpi-label">Unplanned Incidents</div>
-                <div class="kpi-value tabular tone-danger" id="kpi-unplanned">--</div>
-                <div class="kpi-sub" id="kpi-unplanned-sub">Outside maintenance windows</div>
-            </article>
-
-            <article class="bento-card kpi-card alert-card">
-                <div class="kpi-label">Sleeping-Cell Suspects</div>
-                <div class="kpi-value tabular tone-danger" id="kpi-sleeping">--</div>
-                <div class="kpi-sub" id="kpi-sleeping-sub">Zero traffic while available</div>
-            </article>
-
-            <article class="bento-card kpi-card">
-                <div class="kpi-label">Mean PRB Utilization</div>
-                <div class="kpi-value tabular tone-cyan" id="kpi-prb">--</div>
-                <div class="kpi-sub" id="kpi-prb-sub">Normalized 0–100% scale</div>
-            </article>
-
-            <article class="bento-card kpi-card">
-                <div class="kpi-label">Total Traffic Volume</div>
-                <div class="kpi-value tabular tone-cyan" id="kpi-traffic">--</div>
-                <div class="kpi-sub" id="kpi-traffic-sub">Decimal GB across clean readings</div>
-            </article>
-
-            <article class="bento-card health-viz-card">
-                <div class="card-head-compact">
+        <!-- 2. Network Health Overview -->
+        <section class="overview-section" aria-label="Network Health Overview">
+            <article class="glass-card cluster-overview-card">
+                <div class="section-head">
                     <div>
-                        <div class="kpi-label">Network Health Breakdown</div>
-                        <div class="kpi-sub" id="health-viz-sub">Run analysis to compute cell distribution</div>
+                        <span class="eyebrow">Cluster Topology Health</span>
+                        <h2>Cluster Health Overview</h2>
+                        <p class="card-subtitle">Click a cluster tile to filter incidents and sleeping cells (geographic coordinates unavailable in dataset)</p>
+                    </div>
+                    <div class="head-actions">
+                        <span class="legend-inline">
+                            <span class="legend-dot dot-teal"></span>Nominal
+                            <span class="legend-dot dot-amber"></span>Planned / Medium
+                            <span class="legend-dot dot-red"></span>Unplanned / High
+                        </span>
+                        <button type="button" class="btn-ghost hidden no-print" id="clear-cluster-quick-btn">Clear Cluster</button>
+                    </div>
+                </div>
+                <div class="cluster-health-grid" id="cluster-overview-grid">
+                    <div class="state-box">Run Analysis to populate cluster health tiles.</div>
+                </div>
+            </article>
+
+            <article class="glass-card pipeline-overview-card">
+                <div class="section-head">
+                    <div>
+                        <span class="eyebrow">Telemetry &amp; Ingestion</span>
+                        <h2>Network &amp; Pipeline Status</h2>
+                        <p class="card-subtitle" id="health-viz-sub">Awaiting ingestion run</p>
                     </div>
                     <span class="tag-pill" id="health-db-tag">H2: --</span>
                 </div>
-                <div class="mini-chart-wrap">
-                    <canvas id="network-health-chart"></canvas>
+                <div class="overview-chart-row">
+                    <div class="doughnut-wrap">
+                        <canvas id="network-health-chart"></canvas>
+                    </div>
+                    <div class="pipeline-mini-stats" id="pipeline-mini-stats">
+                        <div class="mini-stat-row"><span>State</span><strong class="mono" id="exec-state">IDLE</strong></div>
+                        <div class="mini-stat-row"><span>Rows Read</span><strong class="mono tabular" id="exec-raw">--</strong></div>
+                        <div class="mini-stat-row"><span>Clean Rows</span><strong class="mono tabular" id="exec-clean">--</strong></div>
+                        <div class="mini-stat-row"><span>Duration</span><strong class="mono tabular" id="exec-duration">--</strong></div>
+                        <div class="mini-stat-row"><span>Throughput</span><strong class="mono tabular" id="exec-throughput">--</strong></div>
+                    </div>
                 </div>
             </article>
         </section>
 
-        <!-- 3. Split-Screen Inspector -->
-        <section class="split-inspector" aria-label="Split-Screen Inspector">
-            <!-- Left Panel: Searchable, Filterable Tables -->
-            <div class="bento-card panel-left">
+        <!-- 3. KPI Bento Grid -->
+        <section class="bento-grid" aria-label="KPI Bento Overview">
+            <article class="glass-card kpi-card">
+                <div class="kpi-top">
+                    <span class="kpi-label">Active Cells</span>
+                    <span class="kpi-pill pill-teal" id="kpi-cells-pill">STANDBY</span>
+                </div>
+                <div class="kpi-value tabular" id="kpi-total-cells">--</div>
+                <div class="kpi-spark" id="spark-cells"></div>
+                <div class="kpi-sub" id="kpi-total-cells-sub">Awaiting detection run</div>
+            </article>
+
+            <article class="glass-card kpi-card">
+                <div class="kpi-top">
+                    <span class="kpi-label">KPI Readings</span>
+                    <span class="kpi-pill pill-cyan" id="kpi-readings-pill">R1 DEDUP</span>
+                </div>
+                <div class="kpi-value tabular" id="kpi-readings">--</div>
+                <div class="kpi-spark" id="spark-readings"></div>
+                <div class="kpi-sub" id="kpi-readings-sub">Deduplicated clean rows</div>
+            </article>
+
+            <article class="glass-card kpi-card">
+                <div class="kpi-top">
+                    <span class="kpi-label">Site Incidents</span>
+                    <span class="kpi-pill pill-amber" id="kpi-incidents-pill">MERGED</span>
+                </div>
+                <div class="kpi-value tabular" id="kpi-incidents">--</div>
+                <div class="kpi-spark" id="spark-incidents"></div>
+                <div class="kpi-sub" id="kpi-incidents-sub">Consecutive down intervals</div>
+            </article>
+
+            <article class="glass-card kpi-card kpi-danger">
+                <div class="kpi-top">
+                    <span class="kpi-label">Unplanned Incidents</span>
+                    <span class="kpi-pill pill-red" id="kpi-unplanned-pill">CRITICAL</span>
+                </div>
+                <div class="kpi-value tabular tone-red" id="kpi-unplanned">--</div>
+                <div class="kpi-spark" id="spark-unplanned"></div>
+                <div class="kpi-sub" id="kpi-unplanned-sub">Outside maintenance windows</div>
+            </article>
+
+            <article class="glass-card kpi-card kpi-danger">
+                <div class="kpi-top">
+                    <span class="kpi-label">Sleeping Suspects</span>
+                    <span class="kpi-pill pill-red" id="kpi-sleeping-pill">SILENT</span>
+                </div>
+                <div class="kpi-value tabular tone-red" id="kpi-sleeping">--</div>
+                <div class="kpi-spark" id="spark-sleeping"></div>
+                <div class="kpi-sub" id="kpi-sleeping-sub">Zero DL traffic while available</div>
+            </article>
+
+            <article class="glass-card kpi-card">
+                <div class="kpi-top">
+                    <span class="kpi-label">Mean PRB Util</span>
+                    <span class="kpi-pill pill-cyan" id="kpi-prb-pill">0–100%</span>
+                </div>
+                <div class="kpi-value tabular tone-cyan" id="kpi-prb">--</div>
+                <div class="kpi-spark" id="spark-prb"></div>
+                <div class="kpi-sub" id="kpi-prb-sub">Normalized across 3 vendors</div>
+            </article>
+
+            <article class="glass-card kpi-card">
+                <div class="kpi-top">
+                    <span class="kpi-label">Total Traffic</span>
+                    <span class="kpi-pill pill-teal" id="kpi-traffic-pill">R3 DELTA</span>
+                </div>
+                <div class="kpi-value tabular tone-cyan" id="kpi-traffic">--</div>
+                <div class="kpi-spark" id="spark-traffic"></div>
+                <div class="kpi-sub" id="kpi-traffic-sub">Decimal GB (10^9 bytes)</div>
+            </article>
+
+            <article class="glass-card kpi-card">
+                <div class="kpi-top">
+                    <span class="kpi-label">Pipeline Throughput</span>
+                    <span class="kpi-pill pill-cyan" id="kpi-perf-pill">H2 JDBC</span>
+                </div>
+                <div class="kpi-value tabular tone-teal" id="kpi-throughput">--</div>
+                <div class="kpi-spark" id="spark-throughput"></div>
+                <div class="kpi-sub" id="kpi-throughput-sub">Wall-clock ingestion speed</div>
+            </article>
+        </section>
+
+        <!-- 4. Main Traffic, PRB Distribution & Availability Charts -->
+        <section class="charts-triple-grid" aria-label="Traffic, PRB, and Availability Analytics">
+            <article class="glass-card chart-panel">
+                <div class="section-head">
+                    <div>
+                        <span class="eyebrow">Chart A &middot; Traffic Comparison</span>
+                        <h3>Network Traffic: Day 1 vs Day 2 (Suspects)</h3>
+                        <p class="card-subtitle">GB per cell from <code>/api/sleeping-cells</code> &middot; <span class="limitation-note">5-min vendor series not exposed by summary API</span></p>
+                    </div>
+                    <span class="tag-pill">GB</span>
+                </div>
+                <div class="chart-stage">
+                    <canvas id="traffic-trend-chart"></canvas>
+                    <div class="chart-empty" id="traffic-chart-empty">No traffic comparison data loaded</div>
+                </div>
+            </article>
+
+            <article class="glass-card chart-panel">
+                <div class="section-head">
+                    <div>
+                        <span class="eyebrow">Chart B &middot; PRB Distribution</span>
+                        <h3>Normalized Vendor PRB Spread</h3>
+                        <p class="card-subtitle">Normalized P50, Mean, P95, Max (%) from <code>/api/analytics/summary</code> &middot; <span class="limitation-note">Per-cell histogram buckets not exposed</span></p>
+                    </div>
+                    <span class="tag-pill">0–100%</span>
+                </div>
+                <div class="chart-stage">
+                    <canvas id="prb-dist-chart"></canvas>
+                    <div class="chart-empty" id="prb-chart-empty">No PRB distribution data loaded</div>
+                </div>
+            </article>
+
+            <article class="glass-card chart-panel">
+                <div class="section-head">
+                    <div>
+                        <span class="eyebrow">Chart C &middot; Availability Timeline</span>
+                        <h3>48-Hour Anomaly Interval Timeline</h3>
+                        <p class="card-subtitle">Hourly down &amp; zero-traffic intervals from <code>/api/incidents</code> &amp; <code>/api/sleeping-cells</code> &middot; <span class="limitation-note">Healthy non-incident series not exposed</span></p>
+                    </div>
+                    <span class="tag-pill">UTC Hours</span>
+                </div>
+                <div class="chart-stage">
+                    <canvas id="availability-timeline-chart"></canvas>
+                    <div class="chart-empty" id="avail-chart-empty">No outage or zero-traffic intervals loaded</div>
+                </div>
+            </article>
+        </section>
+
+        <!-- 5. Interactive 48-Hour Incident Timeline -->
+        <section class="glass-card timeline-panel" aria-label="Incident Timeline">
+            <div class="section-head">
+                <div>
+                    <span class="eyebrow">Chart D &middot; Interactive 48-Hour Outage Gantt</span>
+                    <h3>Site-Level Incident Timeline</h3>
+                    <p class="card-subtitle">Click any incident bar to inspect cell streaks, affected cells, and maintenance classification below</p>
+                </div>
+                <div class="legend-inline">
+                    <span class="legend-dot dot-red"></span>UNPLANNED
+                    <span class="legend-dot dot-cyan"></span>PLANNED
+                </div>
+            </div>
+            <div class="timeline-stage">
+                <canvas id="incident-timeline-chart"></canvas>
+                <div class="chart-empty" id="incident-timeline-empty">Run Analysis to render the 48-hour incident timeline</div>
+            </div>
+        </section>
+
+        <!-- 6. Split-Screen Investigation Panel -->
+        <section class="split-inspector" aria-label="Split-Screen Incident and Sleeping-Cell Inspector">
+            <div class="glass-card panel-left">
                 <div class="panel-toolbar">
-                    <div class="tab-group" role="tablist" aria-label="Anomaly Views">
-                        <button type="button" class="tab-btn active" id="tab-incidents" role="tab" aria-selected="true">
-                            Incidents <span class="tab-count" id="tab-incidents-count">0</span>
-                        </button>
-                        <button type="button" class="tab-btn" id="tab-sleeping" role="tab" aria-selected="false">
-                            Sleeping Cells <span class="tab-count" id="tab-sleeping-count">0</span>
-                        </button>
+                    <div class="toolbar-top-row">
+                        <div class="tab-group" role="tablist" aria-label="Anomaly Views">
+                            <button type="button" class="tab-btn active" id="tab-incidents" role="tab" aria-selected="true">
+                                Site Incidents <span class="tab-count" id="tab-incidents-count">0</span>
+                            </button>
+                            <button type="button" class="tab-btn" id="tab-sleeping" role="tab" aria-selected="false">
+                                Sleeping Cells <span class="tab-count" id="tab-sleeping-count">0</span>
+                            </button>
+                        </div>
+
+                        <div class="export-inline no-print">
+                            <button type="button" class="btn-ghost" id="export-incidents-btn">Export Incidents CSV</button>
+                            <button type="button" class="btn-ghost" id="export-sleeping-btn">Export Sleeping CSV</button>
+                        </div>
                     </div>
 
-                    <div class="filters-row">
+                    <div class="filters-row no-print">
                         <input type="search" id="search-input" class="filter-control search-box"
                                placeholder="Search ID, cell, site, ticket..." aria-label="Search records">
                         <select id="filter-cluster" class="filter-control" aria-label="Filter by cluster">
@@ -152,6 +306,8 @@
                         </select>
                         <button type="button" class="btn-ghost" id="clear-filters-btn">Reset</button>
                     </div>
+
+                    <div class="active-filters-bar hidden no-print" id="active-filters-bar"></div>
                 </div>
 
                 <div class="table-container" id="left-table-container">
@@ -162,6 +318,7 @@
                         <thead>
                         <tr>
                             <th>Incident</th>
+                            <th>Severity</th>
                             <th>Site</th>
                             <th>Cluster</th>
                             <th>Vendor</th>
@@ -193,76 +350,83 @@
                 </div>
             </div>
 
-            <!-- Right Panel: Detailed Inspector -->
-            <aside class="bento-card panel-right" aria-label="Selected Item Inspector">
+            <aside class="glass-card panel-right" aria-label="Detailed Record Inspector">
                 <div class="inspector-header">
                     <div>
-                        <span class="kpi-label" id="inspector-kicker">Inspector</span>
+                        <span class="eyebrow" id="inspector-kicker">Inspector</span>
                         <h2 id="inspector-title">Select an incident or sleeping cell</h2>
                     </div>
-                    <span class="badge hidden" id="inspector-badge"></span>
+                    <div class="inspector-badges" id="inspector-badges"></div>
                 </div>
 
                 <div id="inspector-empty" class="state-box">
-                    Click any row in the left panel to inspect timestamps, affected cells, streaks, and evidence.
+                    Click any table row or timeline bar to inspect timestamps, cell evidence, maintenance windows, and streaks.
                 </div>
 
                 <div id="inspector-content" class="inspector-body hidden"></div>
             </aside>
         </section>
 
-        <!-- 4. Analytics Section -->
-        <section class="analytics-grid" aria-label="Analytics and Handover Summary">
-            <article class="bento-card analytics-card">
-                <div class="card-head-compact">
+        <!-- 7. Cluster & Vendor Analytics -->
+        <section class="analytics-pair-grid" aria-label="Cluster and Vendor Comparisons">
+            <article class="glass-card chart-panel">
+                <div class="section-head">
                     <div>
-                        <h3>Vendor PRB Utilization &amp; Scale Audit</h3>
-                        <p class="card-subtitle">Normalized mean &amp; raw percentiles from <code>/api/analytics/summary</code></p>
-                    </div>
-                    <span class="tag-pill">Chart.js</span>
-                </div>
-                <div class="chart-stage">
-                    <canvas id="vendor-prb-chart"></canvas>
-                    <div class="chart-empty" id="vendor-chart-empty">No analytics data loaded</div>
-                </div>
-                <div class="mini-table-wrap" id="vendor-stats-table-wrap"></div>
-            </article>
-
-            <article class="bento-card analytics-card">
-                <div class="card-head-compact">
-                    <div>
-                        <h3>Cluster Anomaly &amp; Cell Impact Status</h3>
-                        <p class="card-subtitle">Cluster-level view of site outages and sleeping-cell suspects</p>
+                        <span class="eyebrow">Chart E &middot; Cluster Comparison</span>
+                        <h3>Cluster Health &amp; Anomaly Load</h3>
+                        <p class="card-subtitle">Affected cells &amp; incident/sleeping counts per cluster &middot; <span class="limitation-note">Per-cluster PRB not exposed by API</span></p>
                     </div>
                     <span class="tag-pill">Clusters</span>
                 </div>
-                <div class="chart-stage">
-                    <canvas id="cluster-impact-chart"></canvas>
-                    <div class="chart-empty" id="cluster-chart-empty">No cluster anomaly data loaded</div>
+                <div class="chart-stage tall-chart">
+                    <canvas id="cluster-comparison-chart"></canvas>
+                    <div class="chart-empty" id="cluster-chart-empty">No cluster comparison data loaded</div>
                 </div>
-                <div class="cluster-grid" id="cluster-status-grid"></div>
             </article>
 
-            <article class="bento-card analytics-card handover-card">
-                <div class="card-head-compact">
+            <article class="glass-card chart-panel">
+                <div class="section-head">
                     <div>
-                        <h3>Shift Handover Summary</h3>
-                        <p class="card-subtitle">Live operational brief &middot; <span class="mono" id="summary-ref">NOC-3725</span></p>
+                        <span class="eyebrow">Chart F &middot; Vendor Comparison</span>
+                        <h3>Vendor Performance &amp; Anomaly Breakdown</h3>
+                        <p class="card-subtitle">Mean PRB (%) vs incident &amp; sleeping affected cells &middot; <span class="limitation-note">Total traffic GB is global only</span></p>
                     </div>
-                    <span class="tag-pill" id="summary-status-tag">STANDBY</span>
+                    <span class="tag-pill">ALPHA / BRAVO / CHARLIE</span>
                 </div>
-                <div class="handover-brief" id="handover-summary-body">
-                    <div class="state-box">Run Analysis to populate the night-shift handover summary.</div>
+                <div class="chart-stage">
+                    <canvas id="vendor-comparison-chart"></canvas>
+                    <div class="chart-empty" id="vendor-chart-empty">No vendor comparison data loaded</div>
                 </div>
+                <div class="mini-table-wrap" id="vendor-stats-table-wrap"></div>
             </article>
+        </section>
+
+        <!-- 8. Shift Handover Summary & Export Actions -->
+        <section class="glass-card handover-panel" aria-label="Shift Handover Summary and Exports">
+            <div class="section-head">
+                <div>
+                    <span class="eyebrow">Shift Handover Brief</span>
+                    <h3>NOC-3725 Night-Shift Handover Summary</h3>
+                    <p class="card-subtitle">Handover Ref: <strong class="mono" id="summary-ref">NOC-3725</strong> &middot; Status: <strong class="mono" id="summary-status-tag">STANDBY</strong></p>
+                </div>
+                <div class="handover-actions no-print">
+                    <button type="button" class="btn-secondary" id="copy-handover-btn">Copy Handover Summary</button>
+                    <button type="button" class="btn-secondary" id="print-handover-btn">Print Handover Report</button>
+                </div>
+            </div>
+            <div class="handover-summary-grid" id="handover-summary-body">
+                <div class="state-box">Run Analysis to generate the shift handover brief.</div>
+            </div>
         </section>
     </main>
 
-    <footer class="footer">
-        <span>NOC-3725 Night Shift Handover Console &middot; Handover Ref: <strong class="mono" id="footer-ref">NOC-3725</strong></span>
+    <footer class="footer no-print">
+        <span>NOC-3725 Night Shift Handover Console &middot; Reference: <strong class="mono" id="footer-ref">NOC-3725</strong></span>
         <span>
             <a href="/api/health" target="_blank" rel="noopener noreferrer">/api/health</a> &middot;
             <a href="/api/analytics/summary" target="_blank" rel="noopener noreferrer">/api/analytics/summary</a> &middot;
+            <a href="/api/incidents" target="_blank" rel="noopener noreferrer">/api/incidents</a> &middot;
+            <a href="/api/sleeping-cells" target="_blank" rel="noopener noreferrer">/api/sleeping-cells</a> &middot;
             <a href="/h2-console" target="_blank" rel="noopener noreferrer">/h2-console</a>
         </span>
     </footer>

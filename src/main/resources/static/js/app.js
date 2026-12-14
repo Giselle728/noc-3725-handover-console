@@ -1,1058 +1,2301 @@
-const STORAGE_KEY_CELLS_ANALYZED = "noc3725_cells_analyzed";
+/**
+ * NOC-3725 Night Shift Handover Console
+ * Grafana / Datadog-inspired telemetry & investigation frontend.
+ */
 
-const state = {
-    health: null,
-    pipelineStatus: null,
-    analyticsSummary: null,
-    incidentSummary: null,
-    sleepingSummary: null,
-    allIncidents: [],
-    allSleeping: [],
-    filteredIncidents: [],
-    filteredSleeping: [],
-    cellsAnalyzed: null,
-    activeTab: "incidents",
-    selected: null, // { type: "incident" | "sleeping", id: string }
-    isRunning: false,
-    charts: {
-        networkHealth: null,
-        vendorPrb: null,
-        clusterImpact: null
-    }
+const STORAGE_KEYS = {
+  cellsAnalyzed: "noc3725.cellsAnalyzed",
+  lateResult: "noc3725.lateResult",
 };
 
+const state = {
+  handoverRef: "NOC-3725",
+  health: null,
+  pipelineStatus: null,
+  analyticsSummary: null,
+  incidentsAll: [],
+  incidentsFiltered: [],
+  incidentsSummary: null,
+  sleepingAll: [],
+  sleepingFiltered: [],
+  sleepingSummary: null,
+  cellsAnalyzed: readSessionNumber(STORAGE_KEYS.cellsAnalyzed),
+  lateResult: readSessionJson(STORAGE_KEYS.lateResult),
+  activeTab: "incidents",
+  selectedIncidentId: null,
+  selectedSleepingCellId: null,
+  isRunning: false,
+  filters: {
+    search: "",
+    cluster: "",
+    vendor: "",
+    site: "",
+    classification: "",
+  },
+  charts: {
+    networkHealth: null,
+    trafficTrend: null,
+    prbDist: null,
+    availabilityTimeline: null,
+    incidentTimeline: null,
+    clusterComparison: null,
+    vendorComparison: null,
+    inspectorMini: null,
+  },
+};
+
+const PALETTE = {
+  cyan: "#22d3ee",
+  cyanSoft: "rgba(34, 211, 238, 0.22)",
+  teal: "#14b8a6",
+  tealSoft: "rgba(20, 184, 166, 0.22)",
+  amber: "#f59e0b",
+  amberSoft: "rgba(245, 158, 11, 0.25)",
+  red: "#f43f5e",
+  redSoft: "rgba(244, 63, 94, 0.28)",
+  indigo: "#818cf8",
+  indigoSoft: "rgba(129, 140, 248, 0.22)",
+  slate: "#64748b",
+  slateSoft: "rgba(100, 116, 139, 0.25)",
+  grid: "rgba(148, 163, 184, 0.10)",
+  tick: "#94a3b8",
+  text: "#e2e8f0",
+};
+
+const el = {};
+
 document.addEventListener("DOMContentLoaded", () => {
-    bindEvents();
-    loadDashboardData();
+  cacheElements();
+  configureChartDefaults();
+  bindEvents();
+  bootstrap();
 });
 
+function readSessionNumber(key) {
+  try {
+    const raw = sessionStorage.getItem(key);
+    if (!raw) return null;
+    const num = Number(raw);
+    return Number.isFinite(num) ? num : null;
+  } catch {
+    return null;
+  }
+}
+
+function readSessionJson(key) {
+  try {
+    const raw = sessionStorage.getItem(key);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeSessionValue(key, value) {
+  try {
+    if (value === null || value === undefined) {
+      sessionStorage.removeItem(key);
+    } else {
+      sessionStorage.setItem(key, typeof value === "string" ? value : JSON.stringify(value));
+    }
+  } catch {
+    // Ignore sessionStorage restrictions in private/headless contexts.
+  }
+}
+
+function cacheElements() {
+  const ids = [
+    "nav-handover-ref",
+    "health-chip",
+    "health-chip-text",
+    "pipeline-chip",
+    "pipeline-chip-text",
+    "last-analysis-ts",
+    "worker-count",
+    "ingest-late-btn",
+    "run-analysis-btn",
+    "print-meta",
+    "global-banner",
+    "global-banner-text",
+    "banner-close-btn",
+    "cluster-overview-grid",
+    "clear-cluster-quick-btn",
+    "health-viz-sub",
+    "health-db-tag",
+    "network-health-chart",
+    "exec-state",
+    "exec-raw",
+    "exec-clean",
+    "exec-duration",
+    "exec-throughput",
+    "kpi-cells-pill",
+    "kpi-total-cells",
+    "spark-cells",
+    "kpi-total-cells-sub",
+    "kpi-readings-pill",
+    "kpi-readings",
+    "spark-readings",
+    "kpi-readings-sub",
+    "kpi-incidents-pill",
+    "kpi-incidents",
+    "spark-incidents",
+    "kpi-incidents-sub",
+    "kpi-unplanned-pill",
+    "kpi-unplanned",
+    "spark-unplanned",
+    "kpi-unplanned-sub",
+    "kpi-sleeping-pill",
+    "kpi-sleeping",
+    "spark-sleeping",
+    "kpi-sleeping-sub",
+    "kpi-prb-pill",
+    "kpi-prb",
+    "spark-prb",
+    "kpi-prb-sub",
+    "kpi-traffic-pill",
+    "kpi-traffic",
+    "spark-traffic",
+    "kpi-traffic-sub",
+    "kpi-perf-pill",
+    "kpi-throughput",
+    "spark-throughput",
+    "kpi-throughput-sub",
+    "traffic-trend-chart",
+    "traffic-chart-empty",
+    "prb-dist-chart",
+    "prb-chart-empty",
+    "availability-timeline-chart",
+    "avail-chart-empty",
+    "incident-timeline-chart",
+    "incident-timeline-empty",
+    "tab-incidents",
+    "tab-incidents-count",
+    "tab-sleeping",
+    "tab-sleeping-count",
+    "export-incidents-btn",
+    "export-sleeping-btn",
+    "search-input",
+    "filter-cluster",
+    "filter-vendor",
+    "filter-site",
+    "filter-classification",
+    "clear-filters-btn",
+    "active-filters-bar",
+    "left-table-container",
+    "left-state-box",
+    "incidents-table",
+    "incidents-tbody",
+    "sleeping-table",
+    "sleeping-tbody",
+    "inspector-kicker",
+    "inspector-title",
+    "inspector-badges",
+    "inspector-empty",
+    "inspector-content",
+    "cluster-comparison-chart",
+    "cluster-chart-empty",
+    "vendor-comparison-chart",
+    "vendor-chart-empty",
+    "vendor-stats-table-wrap",
+    "summary-ref",
+    "summary-status-tag",
+    "copy-handover-btn",
+    "print-handover-btn",
+    "handover-summary-body",
+    "footer-ref",
+  ];
+  for (const id of ids) {
+    el[id] = document.getElementById(id);
+  }
+}
+
+function configureChartDefaults() {
+  if (typeof Chart === "undefined") return;
+  Chart.defaults.color = PALETTE.tick;
+  Chart.defaults.borderColor = PALETTE.grid;
+  Chart.defaults.font.family = "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
+  Chart.defaults.font.size = 11;
+  Chart.defaults.plugins.legend.labels.boxWidth = 10;
+  Chart.defaults.plugins.legend.labels.boxHeight = 10;
+  Chart.defaults.plugins.legend.labels.usePointStyle = true;
+  Chart.defaults.plugins.tooltip.backgroundColor = "rgba(11, 18, 33, 0.96)";
+  Chart.defaults.plugins.tooltip.borderColor = "rgba(34, 211, 238, 0.35)";
+  Chart.defaults.plugins.tooltip.borderWidth = 1;
+  Chart.defaults.plugins.tooltip.padding = 10;
+  Chart.defaults.plugins.tooltip.titleFont = { size: 12, weight: "600" };
+  Chart.defaults.plugins.tooltip.bodyFont = { size: 11 };
+  Chart.defaults.animation = false;
+}
+
 function bindEvents() {
-    document.getElementById("run-analysis-btn").addEventListener("click", runAnalysis);
-    document.getElementById("banner-close-btn").addEventListener("click", hideBanner);
+  el["run-analysis-btn"].addEventListener("click", handleRunAnalysis);
+  el["ingest-late-btn"].addEventListener("click", handleIngestLate);
+  el["banner-close-btn"].addEventListener("click", hideBanner);
 
-    document.getElementById("tab-incidents").addEventListener("click", () => switchTab("incidents"));
-    document.getElementById("tab-sleeping").addEventListener("click", () => switchTab("sleeping"));
+  el["tab-incidents"].addEventListener("click", () => switchTab("incidents"));
+  el["tab-sleeping"].addEventListener("click", () => switchTab("sleeping"));
 
-    const searchInput = document.getElementById("search-input");
-    const clusterSelect = document.getElementById("filter-cluster");
-    const vendorSelect = document.getElementById("filter-vendor");
-    const siteInput = document.getElementById("filter-site");
-    const classSelect = document.getElementById("filter-classification");
+  el["search-input"].addEventListener("input", () => {
+    state.filters.search = el["search-input"].value.trim();
+    applyLocalAndRenderTables();
+  });
 
-    searchInput.addEventListener("input", renderActiveTable);
-    clusterSelect.addEventListener("change", refreshFilteredTables);
-    vendorSelect.addEventListener("change", refreshFilteredTables);
-    classSelect.addEventListener("change", refreshFilteredTables);
+  el["filter-cluster"].addEventListener("change", () => {
+    state.filters.cluster = el["filter-cluster"].value;
+    refreshFilteredTables();
+  });
+  el["filter-vendor"].addEventListener("change", () => {
+    state.filters.vendor = el["filter-vendor"].value;
+    refreshFilteredTables();
+  });
+  let siteTimer = null;
+  el["filter-site"].addEventListener("input", () => {
+    clearTimeout(siteTimer);
+    siteTimer = setTimeout(() => {
+      state.filters.site = el["filter-site"].value.trim();
+      refreshFilteredTables();
+    }, 240);
+  });
+  el["filter-site"].addEventListener("change", () => {
+    clearTimeout(siteTimer);
+    state.filters.site = el["filter-site"].value.trim();
+    refreshFilteredTables();
+  });
+  el["filter-classification"].addEventListener("change", () => {
+    state.filters.classification = el["filter-classification"].value;
+    refreshFilteredTables();
+  });
 
-    let siteTimer = null;
-    siteInput.addEventListener("input", () => {
-        clearTimeout(siteTimer);
-        siteTimer = setTimeout(refreshFilteredTables, 200);
-    });
+  el["clear-filters-btn"].addEventListener("click", clearAllFilters);
+  el["clear-cluster-quick-btn"].addEventListener("click", clearAllFilters);
 
-    document.getElementById("clear-filters-btn").addEventListener("click", () => {
-        searchInput.value = "";
-        clusterSelect.value = "";
-        vendorSelect.value = "";
-        siteInput.value = "";
-        classSelect.value = "";
-        refreshFilteredTables();
-    });
+  el["export-incidents-btn"].addEventListener("click", exportIncidentsCsv);
+  el["export-sleeping-btn"].addEventListener("click", exportSleepingCsv);
+
+  el["copy-handover-btn"].addEventListener("click", handleCopyHandoverSummary);
+  el["print-handover-btn"].addEventListener("click", handlePrintHandover);
 }
 
-async function apiFetch(url, options = {}) {
-    const response = await fetch(url, {
-        headers: { Accept: "application/json", ...(options.headers || {}) },
-        ...options
-    });
-    let payload = null;
-    try {
-        payload = await response.json();
-    } catch {
-        payload = null;
-    }
+async function bootstrap() {
+  setLeftState("loading", "Loading telemetry, incidents, and sleeping-cell snapshots from NOC-3725...");
+  await loadDashboardData();
+}
 
-    if (payload && payload.handover_ref) {
-        updateHandoverRef(payload.handover_ref);
-    }
+async function apiRequest(url, options = {}) {
+  const response = await fetch(url, {
+    headers: { Accept: "application/json", ...(options.headers || {}) },
+    ...options,
+  });
 
+  let payload = null;
+  try {
+    payload = await response.json();
+  } catch {
     if (!response.ok) {
-        const msg = payload?.error?.message || `HTTP ${response.status} ${response.statusText}`;
-        const ref = payload?.handover_ref ? ` [${payload.handover_ref}]` : "";
-        throw new Error(`${msg}${ref}`);
+      throw new Error(`HTTP ${response.status} from ${url}`);
     }
-    return payload;
+    throw new Error(`Invalid JSON payload from ${url}`);
+  }
+
+  if (payload && payload.handover_ref) {
+    state.handoverRef = payload.handover_ref;
+    syncHandoverRefLabels();
+  }
+
+  if (!response.ok || (payload && payload.status === "ERROR")) {
+    const errMsg =
+      payload?.error?.message ||
+      payload?.data?.errorMessage ||
+      `Request failed (${response.status})`;
+    const code = payload?.error?.code ? `[${payload.error.code}] ` : "";
+    throw new Error(`${code}${errMsg}`);
+  }
+
+  return payload;
 }
 
-function updateHandoverRef(ref) {
-    document.getElementById("nav-handover-ref").textContent = ref;
-    document.getElementById("summary-ref").textContent = ref;
-    document.getElementById("footer-ref").textContent = ref;
+function syncHandoverRefLabels() {
+  const ref = state.handoverRef || "NOC-3725";
+  if (el["nav-handover-ref"]) el["nav-handover-ref"].textContent = ref;
+  if (el["summary-ref"]) el["summary-ref"].textContent = ref;
+  if (el["footer-ref"]) el["footer-ref"].textContent = ref;
 }
 
-async function runAnalysis() {
-    if (state.isRunning) {
-        return;
-    }
-    const workers = Number(document.getElementById("worker-count").value || 4);
-    const runBtn = document.getElementById("run-analysis-btn");
-    const workerSelect = document.getElementById("worker-count");
-
-    state.isRunning = true;
-    runBtn.disabled = true;
-    workerSelect.disabled = true;
-    runBtn.textContent = "Running...";
-
-    try {
-        setPipelineChip("RUNNING", "warn");
-        showBanner("info", `Step 1/3: Streaming CSV ingestion with ${workers} worker(s)...`);
-        const pipelineRes = await apiFetch(`/api/pipeline/run?workers=${encodeURIComponent(workers)}`, {
-            method: "POST"
-        });
-        const pData = pipelineRes.data;
-
-        showBanner("info", `Step 2/3: Detecting cell/site outages across ${formatInt(pData.cleanReadings)} clean readings...`);
-        const incidentRes = await apiFetch("/api/incidents/detect", { method: "POST" });
-
-        showBanner("info", "Step 3/3: Comparing Day 1 vs Day 2 baselines for sleeping-cell detection...");
-        const sleepingRes = await apiFetch("/api/sleeping-cells/detect", { method: "POST" });
-
-        state.cellsAnalyzed = sleepingRes.data?.cellsAnalyzed ?? null;
-        persistCellsAnalyzed(pData.completedAt, state.cellsAnalyzed);
-
-        await loadDashboardData();
-
-        const incCount = incidentRes.data?.totalSiteIncidents ?? 0;
-        const sleepCount = sleepingRes.data?.suspectCount ?? 0;
-        showBanner(
-            "ok",
-            `Analysis complete (${formatInt(pData.rawRows)} raw → ${formatInt(pData.cleanReadings)} clean in ${formatInt(pData.durationMs)} ms): ${incCount} incidents, ${sleepCount} sleeping-cell suspects. [${pipelineRes.handover_ref}]`
-        );
-    } catch (err) {
-        showBanner("danger", `Analysis failed: ${err.message}`);
-        await loadDashboardData();
-    } finally {
-        state.isRunning = false;
-        runBtn.disabled = false;
-        workerSelect.disabled = false;
-        runBtn.textContent = "Run Analysis";
-    }
-}
-
-async function loadDashboardData() {
-    try {
-        const [healthRes, statusRes, analyticsRes, incSummaryRes, sleepSummaryRes, incidentsRes, sleepingRes] =
-            await Promise.all([
-                apiFetch("/api/health"),
-                apiFetch("/api/pipeline/status"),
-                apiFetch("/api/analytics/summary"),
-                apiFetch("/api/incidents/summary"),
-                apiFetch("/api/sleeping-cells/summary"),
-                apiFetch("/api/incidents"),
-                apiFetch("/api/sleeping-cells")
-            ]);
-
-        state.health = healthRes.data;
-        state.pipelineStatus = statusRes.data;
-        state.analyticsSummary = analyticsRes.data;
-        state.incidentSummary = incSummaryRes.data;
-        state.sleepingSummary = sleepSummaryRes.data;
-        state.allIncidents = incidentsRes.data || [];
-        state.allSleeping = sleepingRes.data || [];
-
-        restoreCellsAnalyzed(state.pipelineStatus);
-
-        populateClusterFilter();
-        await refreshFilteredTables();
-
-        renderTopNavigation();
-        renderBentoOverview();
-        renderAnalyticsSection();
-    } catch (err) {
-        setHealthChip("Unreachable", "danger");
-        showBanner("danger", `Failed to load dashboard telemetry: ${err.message}`);
-    }
-}
-
-async function refreshFilteredTables() {
-    const cluster = document.getElementById("filter-cluster").value.trim();
-    const vendor = document.getElementById("filter-vendor").value.trim();
-    const site = document.getElementById("filter-site").value.trim();
-    const classification = document.getElementById("filter-classification").value.trim();
-
-    const incParams = new URLSearchParams();
-    if (cluster) incParams.set("cluster", cluster);
-    if (vendor) incParams.set("vendor", vendor);
-    if (site) incParams.set("site", site);
-    if (classification) incParams.set("classification", classification);
-
-    const sleepParams = new URLSearchParams();
-    if (cluster) sleepParams.set("cluster", cluster);
-    if (vendor) sleepParams.set("vendor", vendor);
-    if (site) sleepParams.set("site", site);
-
-    try {
-        const incQuery = incParams.toString() ? `?${incParams}` : "";
-        const sleepQuery = sleepParams.toString() ? `?${sleepParams}` : "";
-
-        const [incRes, sleepRes] = await Promise.all([
-            apiFetch(`/api/incidents${incQuery}`),
-            apiFetch(`/api/sleeping-cells${sleepQuery}`)
-        ]);
-
-        state.filteredIncidents = incRes.data || [];
-        state.filteredSleeping = sleepRes.data || [];
-        renderActiveTable();
-    } catch (err) {
-        showBanner("danger", `Filter query error: ${err.message}`);
-    }
-}
-
-function renderTopNavigation() {
-    const health = state.health;
-    if (health) {
-        const appUp = health.applicationStatus === "UP";
-        const dbUp = health.databaseStatus === "UP";
-        setHealthChip(appUp && dbUp ? "System: Online" : `System: ${health.applicationStatus}`, appUp && dbUp ? "ok" : "danger");
-        document.getElementById("health-db-tag").textContent = `H2: ${health.databaseStatus}`;
-    }
-
-    const p = state.pipelineStatus;
-    if (p) {
-        const tone = p.state === "COMPLETED" ? "ok"
-            : p.state === "RUNNING" ? "warn"
-            : p.state === "FAILED" ? "danger"
-            : "neutral";
-        const detail = p.state === "COMPLETED"
-            ? `Pipeline: ${p.state} (${formatInt(Math.round(p.rowsPerSecond))} rows/s)`
-            : `Pipeline: ${p.state}`;
-        setPipelineChip(detail, tone);
-
-        document.getElementById("last-analysis-ts").textContent = p.completedAt
-            ? formatTimestamp(p.completedAt)
-            : "Not run";
-    }
-}
-
-function setHealthChip(text, tone) {
-    const chip = document.getElementById("health-chip");
-    chip.dataset.tone = tone;
-    document.getElementById("health-chip-text").textContent = text;
-}
-
-function setPipelineChip(text, tone) {
-    const chip = document.getElementById("pipeline-chip");
-    chip.dataset.tone = tone;
-    document.getElementById("pipeline-chip-text").textContent = text;
-}
-
-function renderBentoOverview() {
-    const analytics = state.analyticsSummary || {};
-    const incSummary = state.incidentSummary || {};
-    const sleepSummary = state.sleepingSummary || {};
-    const pipeline = state.pipelineStatus || {};
-    const hasData = (analytics.cleanReadings || 0) > 0;
-
-    // Active cells
-    const totalCellsEl = document.getElementById("kpi-total-cells");
-    const totalCellsSub = document.getElementById("kpi-total-cells-sub");
-    if (state.cellsAnalyzed !== null) {
-        totalCellsEl.textContent = formatInt(state.cellsAnalyzed);
-        totalCellsSub.textContent = "Active cells analyzed (decommissioned excluded)";
-    } else if (hasData) {
-        const impacted = countDistinctImpactedCells();
-        totalCellsEl.textContent = formatInt(impacted);
-        totalCellsSub.textContent = "Impacted cells (run analysis for active total)";
-    } else {
-        totalCellsEl.textContent = "--";
-        totalCellsSub.textContent = "Awaiting pipeline & detection run";
-    }
-
-    // Readings
-    document.getElementById("kpi-readings").textContent = hasData ? formatInt(analytics.cleanReadings) : "--";
-    document.getElementById("kpi-readings-sub").textContent = pipeline.rawRows > 0
-        ? `${formatInt(pipeline.rawRows)} raw rows streamed (${pipeline.workers}w)`
-        : "Deduplicated clean readings";
-
-    // Incidents
-    document.getElementById("kpi-incidents").textContent = hasData ? formatInt(incSummary.totalIncidents || 0) : "--";
-    document.getElementById("kpi-incidents-sub").textContent = hasData
-        ? `${formatInt(incSummary.totalCellIncidents || 0)} cell-level outage streaks`
-        : "Merged from cell outages";
-
-    // Unplanned
-    document.getElementById("kpi-unplanned").textContent = hasData ? formatInt(incSummary.unplannedIncidents || 0) : "--";
-    document.getElementById("kpi-unplanned-sub").textContent = hasData
-        ? `${formatInt(incSummary.plannedIncidents || 0)} planned within maintenance`
-        : "Outside maintenance windows";
-
-    // Sleeping cells
-    document.getElementById("kpi-sleeping").textContent = hasData ? formatInt(sleepSummary.totalSuspects || 0) : "--";
-    document.getElementById("kpi-sleeping-sub").textContent = hasData
-        ? `${formatInt(sleepSummary.highConfidenceCount || 0)} HIGH / ${formatInt(sleepSummary.mediumConfidenceCount || 0)} MEDIUM confidence`
-        : "Zero traffic while available";
-
-    // Mean PRB
-    document.getElementById("kpi-prb").textContent = analytics.meanPrbPercent != null
-        ? `${analytics.meanPrbPercent.toFixed(2)}%`
-        : "--";
-    document.getElementById("kpi-prb-sub").textContent = hasData
-        ? "Normalized 0–100% across all vendors"
-        : "Normalized 0–100% scale";
-
-    // Total Traffic
-    document.getElementById("kpi-traffic").textContent = hasData
-        ? `${formatNumber(analytics.totalTrafficGb, 2)} GB`
-        : "--";
-    document.getElementById("kpi-traffic-sub").textContent = hasData
-        ? "Counter-delta total (1 GB = 10^9 bytes)"
-        : "Decimal GB across clean readings";
-
-    renderNetworkHealthChart(hasData);
-}
-
-function renderNetworkHealthChart(hasData) {
-    const canvas = document.getElementById("network-health-chart");
-    const sub = document.getElementById("health-viz-sub");
-    if (typeof Chart === "undefined" || !canvas) {
-        return;
-    }
-
-    if (state.charts.networkHealth) {
-        state.charts.networkHealth.destroy();
-    }
-
-    const incCells = new Set();
-    state.allIncidents.forEach((inc) => (inc.affectedCellIds || []).forEach((c) => incCells.add(c)));
-    const sleepCells = new Set(state.allSleeping.map((s) => s.cellId));
-
-    let labels = [];
-    let values = [];
-    let colors = [];
-
-    if (!hasData) {
-        sub.textContent = "Run analysis to compute cell distribution";
-        labels = ["No telemetry"];
-        values = [1];
-        colors = ["rgba(100, 118, 148, 0.25)"];
-    } else if (state.cellsAnalyzed !== null && state.cellsAnalyzed > 0) {
-        const union = new Set([...incCells, ...sleepCells]);
-        const healthy = Math.max(0, state.cellsAnalyzed - union.size);
-        sub.textContent = `${healthy} healthy / ${incCells.size} incident-affected / ${sleepCells.size} sleeping`;
-        labels = ["Healthy Active", "Incident Cells", "Sleeping Suspects"];
-        values = [healthy, incCells.size, sleepCells.size];
-        colors = ["#14b8a6", "#f59e0b", "#f43f5e"];
-    } else {
-        const planned = state.incidentSummary?.plannedIncidents || 0;
-        const unplanned = state.incidentSummary?.unplannedIncidents || 0;
-        const suspects = state.sleepingSummary?.totalSuspects || 0;
-        sub.textContent = `${planned} planned, ${unplanned} unplanned, ${suspects} sleeping`;
-        labels = ["Planned Incidents", "Unplanned Incidents", "Sleeping Suspects"];
-        values = [planned, unplanned, suspects];
-        colors = ["#22d3ee", "#f59e0b", "#f43f5e"];
-    }
-
-    state.charts.networkHealth = new Chart(canvas, {
-        type: "doughnut",
-        data: {
-            labels,
-            datasets: [{
-                data: values,
-                backgroundColor: colors,
-                borderColor: "#111b2e",
-                borderWidth: 2
-            }]
-        },
-        options: {
-            responsive: true,
-            maintainAspectRatio: false,
-            cutout: "64%",
-            plugins: {
-                legend: {
-                    position: "right",
-                    labels: {
-                        color: "#98a9c4",
-                        boxWidth: 10,
-                        font: { size: 11 }
-                    }
-                },
-                tooltip: {
-                    enabled: hasData
-                }
-            }
-        }
-    });
-}
-
-function switchTab(tab) {
-    state.activeTab = tab;
-    document.getElementById("tab-incidents").classList.toggle("active", tab === "incidents");
-    document.getElementById("tab-sleeping").classList.toggle("active", tab === "sleeping");
-    document.getElementById("tab-incidents").setAttribute("aria-selected", String(tab === "incidents"));
-    document.getElementById("tab-sleeping").setAttribute("aria-selected", String(tab === "sleeping"));
-
-    document.getElementById("filter-classification").classList.toggle("hidden", tab !== "incidents");
-    renderActiveTable();
-}
-
-function populateClusterFilter() {
-    const select = document.getElementById("filter-cluster");
-    const current = select.value;
-    const clusters = new Set();
-    state.allIncidents.forEach((i) => clusters.add(i.cluster));
-    state.allSleeping.forEach((s) => clusters.add(s.cluster));
-
-    select.replaceChildren(new Option("All Clusters", ""));
-    [...clusters].sort().forEach((cl) => select.appendChild(new Option(cl, cl)));
-    if ([...clusters].includes(current)) {
-        select.value = current;
-    }
-}
-
-function renderActiveTable() {
-    const query = document.getElementById("search-input").value.trim().toLowerCase();
-
-    const matchedIncidents = state.filteredIncidents.filter((inc) => {
-        if (!query) return true;
-        const haystack = [
-            inc.incidentId, inc.siteId, inc.cluster, inc.vendor,
-            inc.classification, inc.maintenanceTicket, ...(inc.affectedCellIds || [])
-        ].filter(Boolean).join(" ").toLowerCase();
-        return haystack.includes(query);
-    });
-
-    const matchedSleeping = state.filteredSleeping.filter((s) => {
-        if (!query) return true;
-        const haystack = [s.cellId, s.siteId, s.cluster, s.vendor, s.confidence].filter(Boolean).join(" ").toLowerCase();
-        return haystack.includes(query);
-    });
-
-    document.getElementById("tab-incidents-count").textContent = String(matchedIncidents.length);
-    document.getElementById("tab-sleeping-count").textContent = String(matchedSleeping.length);
-
-    const incTable = document.getElementById("incidents-table");
-    const sleepTable = document.getElementById("sleeping-table");
-    const stateBox = document.getElementById("left-state-box");
-
-    if (state.activeTab === "incidents") {
-        sleepTable.classList.add("hidden");
-        if (matchedIncidents.length === 0) {
-            incTable.classList.add("hidden");
-            stateBox.classList.remove("hidden");
-            stateBox.textContent = (state.analyticsSummary?.cleanReadings || 0) === 0
-                ? "Run Analysis to ingest CSV datasets and detect incidents & sleeping cells."
-                : "No incidents match the current search/filter criteria.";
-        } else {
-            stateBox.classList.add("hidden");
-            incTable.classList.remove("hidden");
-            renderIncidentsRows(matchedIncidents);
-            ensureSelection("incident", matchedIncidents, (i) => i.incidentId);
-        }
-    } else {
-        incTable.classList.add("hidden");
-        if (matchedSleeping.length === 0) {
-            sleepTable.classList.add("hidden");
-            stateBox.classList.remove("hidden");
-            stateBox.textContent = (state.analyticsSummary?.cleanReadings || 0) === 0
-                ? "Run Analysis to ingest CSV datasets and detect incidents & sleeping cells."
-                : "No sleeping-cell suspects match the current search/filter criteria.";
-        } else {
-            stateBox.classList.add("hidden");
-            sleepTable.classList.remove("hidden");
-            renderSleepingRows(matchedSleeping);
-            ensureSelection("sleeping", matchedSleeping, (s) => s.cellId);
-        }
-    }
-}
-
-function renderIncidentsRows(incidents) {
-    const tbody = document.getElementById("incidents-tbody");
-    tbody.replaceChildren();
-
-    incidents.forEach((inc) => {
-        const tr = document.createElement("tr");
-        if (state.selected?.type === "incident" && state.selected.id === inc.incidentId) {
-            tr.classList.add("selected");
-        }
-        tr.addEventListener("click", () => {
-            state.selected = { type: "incident", id: inc.incidentId };
-            renderActiveTable();
-            renderInspector();
-        });
-
-        const badgeClass = inc.classification === "PLANNED" ? "badge-teal" : "badge-red";
-        const windowStr = `${formatShortUtc(inc.startTimestamp)} → ${formatTimeUtc(inc.endTimestamp)}`;
-
-        tr.append(
-            td(inc.incidentId, "mono"),
-            td(inc.siteId, "mono"),
-            td(inc.cluster, "mono"),
-            td(inc.vendor),
-            td(windowStr, "mono tabular"),
-            td(`${inc.durationMinutes}m`, "tabular"),
-            td(String((inc.affectedCellIds || []).length), "tabular"),
-            tdBadge(inc.classification, badgeClass)
-        );
-        tbody.appendChild(tr);
-    });
-}
-
-function renderSleepingRows(suspects) {
-    const tbody = document.getElementById("sleeping-tbody");
-    tbody.replaceChildren();
-
-    suspects.forEach((s) => {
-        const tr = document.createElement("tr");
-        if (state.selected?.type === "sleeping" && state.selected.id === s.cellId) {
-            tr.classList.add("selected");
-        }
-        tr.addEventListener("click", () => {
-            state.selected = { type: "sleeping", id: s.cellId };
-            renderActiveTable();
-            renderInspector();
-        });
-
-        const confBadge = s.confidence === "HIGH" ? "badge-red" : "badge-amber";
-
-        tr.append(
-            td(s.cellId, "mono"),
-            td(s.siteId, "mono"),
-            td(s.cluster, "mono"),
-            td(s.vendor),
-            td(s.day1TrafficGb.toFixed(2), "tabular"),
-            td(s.day2TrafficGb.toFixed(2), "tabular"),
-            td(`${s.trafficChangePercent.toFixed(2)}%`, "tabular tone-danger"),
-            td(`${s.busyZeroIntervals} (${s.maxConsecutiveZeroIntervals} streak)`, "tabular"),
-            tdBadge(s.confidence, confBadge)
-        );
-        tbody.appendChild(tr);
-    });
-}
-
-function ensureSelection(type, list, getId) {
-    if (state.selected?.type === type && list.some((item) => getId(item) === state.selected.id)) {
-        renderInspector();
-        return;
-    }
-    if (list.length > 0) {
-        state.selected = { type, id: getId(list[0]) };
-        // Highlight newly selected first row
-        const tbodyId = type === "incident" ? "incidents-tbody" : "sleeping-tbody";
-        const firstRow = document.querySelector(`#${tbodyId} tr`);
-        if (firstRow) firstRow.classList.add("selected");
-        renderInspector();
-    }
-}
-
-function renderInspector() {
-    const emptyBox = document.getElementById("inspector-empty");
-    const contentBox = document.getElementById("inspector-content");
-    const kicker = document.getElementById("inspector-kicker");
-    const title = document.getElementById("inspector-title");
-    const badge = document.getElementById("inspector-badge");
-
-    if (!state.selected) {
-        emptyBox.classList.remove("hidden");
-        contentBox.classList.add("hidden");
-        kicker.textContent = "Inspector";
-        title.textContent = "Select an incident or sleeping cell";
-        badge.classList.add("hidden");
-        return;
-    }
-
-    if (state.selected.type === "incident") {
-        const inc = state.allIncidents.find((i) => i.incidentId === state.selected.id)
-            || state.filteredIncidents.find((i) => i.incidentId === state.selected.id);
-        if (!inc) {
-            state.selected = null;
-            renderInspector();
-            return;
-        }
-        emptyBox.classList.add("hidden");
-        contentBox.classList.remove("hidden");
-        kicker.textContent = "Site Outage Incident";
-        title.textContent = `${inc.incidentId} — ${inc.siteId}`;
-        badge.textContent = inc.classification;
-        badge.className = `badge ${inc.classification === "PLANNED" ? "badge-teal" : "badge-red"}`;
-        badge.classList.remove("hidden");
-        renderIncidentInspector(contentBox, inc);
-    } else {
-        const s = state.allSleeping.find((x) => x.cellId === state.selected.id)
-            || state.filteredSleeping.find((x) => x.cellId === state.selected.id);
-        if (!s) {
-            state.selected = null;
-            renderInspector();
-            return;
-        }
-        emptyBox.classList.add("hidden");
-        contentBox.classList.remove("hidden");
-        kicker.textContent = "Sleeping-Cell Suspect";
-        title.textContent = `${s.cellId} (${s.siteId})`;
-        badge.textContent = `${s.confidence} CONFIDENCE`;
-        badge.className = `badge ${s.confidence === "HIGH" ? "badge-red" : "badge-amber"}`;
-        badge.classList.remove("hidden");
-        renderSleepingInspector(contentBox, s);
-    }
-}
-
-function renderIncidentInspector(container, inc) {
-    container.replaceChildren();
-
-    const grid = document.createElement("div");
-    grid.className = "detail-grid";
-    grid.append(
-        detailCell("Site / Cluster", `${inc.siteId} / ${inc.cluster}`, true),
-        detailCell("Vendor", inc.vendor, false),
-        detailCell("Start Timestamp", inc.startTimestamp, true),
-        detailCell("End Timestamp (Exclusive)", inc.endTimestamp, true),
-        detailCell("Duration", `${inc.durationMinutes} minutes`, true),
-        detailCell(
-            "Maintenance Ticket",
-            inc.maintenanceTicket ? `${inc.maintenanceTicket} (${inc.maintenanceActivity || "Planned"})` : "None (UNPLANNED)",
-            Boolean(inc.maintenanceTicket)
-        )
-    );
-    container.appendChild(grid);
-
-    // Affected cell IDs
-    const chipsWrap = document.createElement("div");
-    const chipsLabel = document.createElement("div");
-    chipsLabel.className = "subtable-title";
-    chipsLabel.textContent = `Affected Cells (${(inc.affectedCellIds || []).length})`;
-    const chipList = document.createElement("div");
-    chipList.className = "chip-list";
-    (inc.affectedCellIds || []).forEach((cid) => {
-        const chip = document.createElement("span");
-        chip.className = "cell-chip";
-        chip.textContent = cid;
-        chipList.appendChild(chip);
-    });
-    chipsWrap.append(chipsLabel, chipList);
-    container.appendChild(chipsWrap);
-
-    // Underlying cell-level incidents table
-    const tableWrap = document.createElement("div");
-    const tLabel = document.createElement("div");
-    tLabel.className = "subtable-title";
-    tLabel.textContent = `Underlying Cell-Level Incidents (${(inc.cellIncidents || []).length})`;
-
-    const box = document.createElement("div");
-    box.className = "subtable-wrap";
-    const table = document.createElement("table");
-    table.className = "data-table";
-    table.innerHTML = "<thead><tr><th>Cell ID</th><th>Start (UTC)</th><th>End (UTC)</th><th>Dur</th><th>Down Slots</th></tr></thead>";
-    const tbody = document.createElement("tbody");
-    (inc.cellIncidents || []).forEach((ci) => {
-        const tr = document.createElement("tr");
-        tr.append(
-            td(ci.cellId, "mono"),
-            td(formatShortUtc(ci.startTimestamp), "mono tabular"),
-            td(formatShortUtc(ci.endTimestamp), "mono tabular"),
-            td(`${ci.durationMinutes}m`, "tabular"),
-            td(String(ci.downIntervalCount), "tabular")
-        );
-        tbody.appendChild(tr);
-    });
-    table.appendChild(tbody);
-    box.appendChild(table);
-    tableWrap.append(tLabel, box);
-    container.appendChild(tableWrap);
-}
-
-function renderSleepingInspector(container, s) {
-    container.replaceChildren();
-
-    const grid = document.createElement("div");
-    grid.className = "detail-grid";
-    grid.append(
-        detailCell("Site / Cluster / Vendor", `${s.siteId} / ${s.cluster} / ${s.vendor}`, true),
-        detailCell("Traffic Change (D1 → D2)", `${s.day1TrafficGb.toFixed(2)} GB → ${s.day2TrafficGb.toFixed(2)} GB (${s.trafficChangePercent.toFixed(2)}%)`, true),
-        detailCell("Day 1 Avg Baseline", `${s.day1AvgMbPerInterval.toFixed(2)} MB / 5m`, true),
-        detailCell("Busy Zero Intervals", `${s.busyZeroIntervals} busy (${s.totalAvailableZeroIntervals} total avail zero)`, true),
-        detailCell("Longest Consecutive Streak", `${s.maxConsecutiveZeroIntervals} intervals (${s.maxConsecutiveZeroIntervals * 5} min)`, true),
-        detailCell("Missing Day 2 Intervals", String(s.missingDay2Intervals), true),
-        detailCell("Available Intervals Analyzed", `${s.availableIntervalsAnalyzed} (${s.day1AvailableIntervals} D1 + ${s.day2AvailableIntervals} D2)`, true),
-        detailCell("Zero Window (UTC)", s.zeroWindowStart ? `${formatShortUtc(s.zeroWindowStart)} → ${formatShortUtc(s.zeroWindowEnd)}` : "--", true)
-    );
-    container.appendChild(grid);
-
-    const evidenceBox = document.createElement("div");
-    evidenceBox.className = "evidence-box";
-    const reasonTitle = document.createElement("strong");
-    reasonTitle.textContent = "Detection Reason & Rule";
-    const reasonText = document.createElement("div");
-    reasonText.textContent = s.detectionReason;
-    const ruleText = document.createElement("div");
-    ruleText.className = "mono";
-    ruleText.textContent = s.confidenceRules;
-    const evTitle = document.createElement("strong");
-    evTitle.textContent = "Computed Evidence";
-    const evText = document.createElement("div");
-    evText.textContent = s.evidence;
-    evidenceBox.append(reasonTitle, reasonText, ruleText, evTitle, evText);
-    container.appendChild(evidenceBox);
-
-    // Consecutive Streaks Table
-    const streaksWrap = document.createElement("div");
-    const sLabel = document.createElement("div");
-    sLabel.className = "subtable-title";
-    sLabel.textContent = `Consecutive Zero-Traffic Streaks (${(s.streaks || []).length})`;
-    const box = document.createElement("div");
-    box.className = "subtable-wrap";
-    const table = document.createElement("table");
-    table.className = "data-table";
-    table.innerHTML = "<thead><tr><th>#</th><th>Start (UTC)</th><th>End (UTC)</th><th>Intervals</th><th>Duration</th></tr></thead>";
-    const tbody = document.createElement("tbody");
-    (s.streaks || []).forEach((st, idx) => {
-        const tr = document.createElement("tr");
-        tr.append(
-            td(String(idx + 1), "tabular"),
-            td(formatShortUtc(st.startTimestamp), "mono tabular"),
-            td(formatShortUtc(st.endTimestamp), "mono tabular"),
-            td(String(st.intervalCount), "tabular"),
-            td(`${st.durationMinutes} min`, "tabular")
-        );
-        tbody.appendChild(tr);
-    });
-    table.appendChild(tbody);
-    box.appendChild(table);
-    streaksWrap.append(sLabel, box);
-    container.appendChild(streaksWrap);
-}
-
-function renderAnalyticsSection() {
-    renderVendorPrbSection();
-    renderClusterImpactSection();
-    renderHandoverSummaryCard();
-}
-
-function renderVendorPrbSection() {
-    const stats = state.analyticsSummary?.vendorPrbStats || [];
-    const canvas = document.getElementById("vendor-prb-chart");
-    const emptyEl = document.getElementById("vendor-chart-empty");
-    const tableWrap = document.getElementById("vendor-stats-table-wrap");
-
-    if (state.charts.vendorPrb) {
-        state.charts.vendorPrb.destroy();
-    }
-
-    if (stats.length === 0) {
-        emptyEl.classList.remove("hidden");
-        tableWrap.replaceChildren();
-        return;
-    }
-
-    emptyEl.classList.add("hidden");
-    if (typeof Chart !== "undefined" && canvas) {
-        state.charts.vendorPrb = new Chart(canvas, {
-            type: "bar",
-            data: {
-                labels: stats.map((v) => `${v.vendor} (${v.scale})`),
-                datasets: [{
-                    label: "Normalized Mean PRB (%)",
-                    data: stats.map((v) => v.normalizedMean ?? 0),
-                    backgroundColor: ["rgba(34, 211, 238, 0.55)", "rgba(20, 184, 166, 0.55)", "rgba(245, 158, 11, 0.55)"],
-                    borderColor: ["#22d3ee", "#14b8a6", "#f59e0b"],
-                    borderWidth: 1
-                }]
-            },
-            options: {
-                responsive: true,
-                maintainAspectRatio: false,
-                plugins: {
-                    legend: { display: false }
-                },
-                scales: {
-                    x: {
-                        grid: { color: "rgba(34, 50, 77, 0.55)" },
-                        ticks: { color: "#98a9c4", font: { size: 11 } }
-                    },
-                    y: {
-                        beginAtZero: true,
-                        suggestedMax: 60,
-                        grid: { color: "rgba(34, 50, 77, 0.55)" },
-                        ticks: { color: "#98a9c4", callback: (v) => `${v}%` }
-                    }
-                }
-            }
-        });
-    }
-
-    const table = document.createElement("table");
-    table.className = "data-table";
-    table.innerHTML = "<thead><tr><th>Vendor</th><th>Scale</th><th>Raw P50</th><th>Raw Max</th><th>Norm Mean</th><th>Nulls</th></tr></thead>";
-    const tbody = document.createElement("tbody");
-    stats.forEach((v) => {
-        const tr = document.createElement("tr");
-        const scaleBadge = v.scale === "0..1" ? "badge-amber" : "badge-cyan";
-        tr.append(
-            td(v.vendor, "mono"),
-            tdBadge(v.scale, scaleBadge),
-            td(v.rawP50 != null ? v.rawP50.toFixed(4) : "--", "tabular mono"),
-            td(v.rawMax != null ? v.rawMax.toFixed(3) : "--", "tabular mono"),
-            td(v.normalizedMean != null ? `${v.normalizedMean.toFixed(2)}%` : "--", "tabular"),
-            td(formatInt(v.nullCount), "tabular")
-        );
-        tbody.appendChild(tr);
-    });
-    table.appendChild(tbody);
-    tableWrap.replaceChildren(table);
-}
-
-function renderClusterImpactSection() {
-    const canvas = document.getElementById("cluster-impact-chart");
-    const emptyEl = document.getElementById("cluster-chart-empty");
-    const grid = document.getElementById("cluster-status-grid");
-
-    if (state.charts.clusterImpact) {
-        state.charts.clusterImpact.destroy();
-    }
-
-    const byCluster = new Map();
-    const ensureCluster = (cl) => {
-        if (!byCluster.has(cl)) {
-            byCluster.set(cl, { cluster: cl, unplanned: 0, planned: 0, sleeping: 0, affectedCells: new Set() });
-        }
-        return byCluster.get(cl);
-    };
-
-    state.allIncidents.forEach((inc) => {
-        const entry = ensureCluster(inc.cluster);
-        if (inc.classification === "UNPLANNED") entry.unplanned++;
-        else entry.planned++;
-        (inc.affectedCellIds || []).forEach((c) => entry.affectedCells.add(c));
-    });
-
-    state.allSleeping.forEach((s) => {
-        const entry = ensureCluster(s.cluster);
-        entry.sleeping++;
-        entry.affectedCells.add(s.cellId);
-    });
-
-    const clusters = [...byCluster.values()].sort((a, b) => a.cluster.localeCompare(b.cluster));
-    if (clusters.length === 0) {
-        emptyEl.classList.remove("hidden");
-        grid.replaceChildren();
-        return;
-    }
-
-    emptyEl.classList.add("hidden");
-    if (typeof Chart !== "undefined" && canvas) {
-        state.charts.clusterImpact = new Chart(canvas, {
-            type: "bar",
-            data: {
-                labels: clusters.map((c) => c.cluster),
-                datasets: [
-                    {
-                        label: "Unplanned Incidents",
-                        data: clusters.map((c) => c.unplanned),
-                        backgroundColor: "rgba(244, 63, 94, 0.72)"
-                    },
-                    {
-                        label: "Planned Incidents",
-                        data: clusters.map((c) => c.planned),
-                        backgroundColor: "rgba(34, 211, 238, 0.68)"
-                    },
-                    {
-                        label: "Sleeping Suspects",
-                        data: clusters.map((c) => c.sleeping),
-                        backgroundColor: "rgba(245, 158, 11, 0.78)"
-                    }
-                ]
-            },
-            options: {
-                responsive: true,
-                maintainAspectRatio: false,
-                plugins: {
-                    legend: {
-                        labels: { color: "#98a9c4", boxWidth: 10, font: { size: 11 } }
-                    }
-                },
-                scales: {
-                    x: {
-                        stacked: true,
-                        grid: { color: "rgba(34, 50, 77, 0.55)" },
-                        ticks: { color: "#98a9c4", font: { size: 11 } }
-                    },
-                    y: {
-                        stacked: true,
-                        beginAtZero: true,
-                        grid: { color: "rgba(34, 50, 77, 0.55)" },
-                        ticks: { color: "#98a9c4", stepSize: 1 }
-                    }
-                }
-            }
-        });
-    }
-
-    grid.replaceChildren();
-    clusters.forEach((c) => {
-        const tile = document.createElement("div");
-        tile.className = "cluster-tile";
-        tile.dataset.severity = (c.unplanned > 0 || c.sleeping > 0) ? "danger"
-            : c.planned > 0 ? "warn"
-            : "ok";
-
-        const head = document.createElement("div");
-        head.className = "cluster-tile-head";
-        const nameSpan = document.createElement("span");
-        nameSpan.textContent = c.cluster;
-        const countSpan = document.createElement("span");
-        countSpan.textContent = `${c.affectedCells.size}c`;
-        head.append(nameSpan, countSpan);
-
-        const meta = document.createElement("div");
-        meta.className = "cluster-tile-meta";
-        meta.textContent = `${c.unplanned}U / ${c.planned}P / ${c.sleeping}S`;
-
-        tile.append(head, meta);
-        grid.appendChild(tile);
-    });
-}
-
-function renderHandoverSummaryCard() {
-    const body = document.getElementById("handover-summary-body");
-    const statusTag = document.getElementById("summary-status-tag");
-    const analytics = state.analyticsSummary;
-    const pipeline = state.pipelineStatus;
-    const inc = state.incidentSummary;
-    const sleep = state.sleepingSummary;
-
-    if (!analytics || !analytics.cleanReadings) {
-        statusTag.textContent = "STANDBY";
-        body.innerHTML = '<div class="state-box">Run Analysis to populate the night-shift handover summary.</div>';
-        return;
-    }
-
-    statusTag.textContent = pipeline?.state || "READY";
-    body.replaceChildren();
-
-    const longestUnplanned = state.allIncidents
-        .filter((i) => i.classification === "UNPLANNED")
-        .sort((a, b) => b.durationMinutes - a.durationMinutes)[0];
-
-    const topSuspect = state.allSleeping[0];
-
-    const rows = [
-        ["Pipeline Throughput", pipeline?.rowsPerSecond ? `${formatInt(Math.round(pipeline.rowsPerSecond))} rows/sec (${pipeline.durationMs} ms)` : "--"],
-        ["Clean Readings / Traffic", `${formatInt(analytics.cleanReadings)} readings · ${formatNumber(analytics.totalTrafficGb, 2)} GB`],
-        ["Mean Normalized PRB", analytics.meanPrbPercent != null ? `${analytics.meanPrbPercent.toFixed(2)}%` : "--"],
-        ["Outage Summary", `${inc?.totalIncidents || 0} site incidents (${inc?.unplannedIncidents || 0} unplanned, ${inc?.plannedIncidents || 0} planned)`],
-        ["Longest Unplanned Outage", longestUnplanned ? `${longestUnplanned.incidentId} (${longestUnplanned.siteId}, ${longestUnplanned.durationMinutes}m)` : "None"],
-        ["Sleeping-Cell Suspects", `${sleep?.totalSuspects || 0} suspects (${sleep?.totalBusyZeroIntervals || 0} busy zero-traffic slots)`],
-        ["Top Sleeping Suspect", topSuspect ? `${topSuspect.cellId} (${topSuspect.busyZeroIntervals} slots, ${topSuspect.trafficChangePercent.toFixed(2)}%)` : "None"]
-    ];
-
-    rows.forEach(([k, v]) => {
-        const row = document.createElement("div");
-        row.className = "brief-row";
-        const keyEl = document.createElement("span");
-        keyEl.className = "brief-k";
-        keyEl.textContent = k;
-        const valEl = document.createElement("span");
-        valEl.className = "brief-v tabular";
-        valEl.textContent = v;
-        row.append(keyEl, valEl);
-        body.appendChild(row);
-    });
-}
-
-function countDistinctImpactedCells() {
-    const ids = new Set();
-    state.allIncidents.forEach((inc) => (inc.affectedCellIds || []).forEach((c) => ids.add(c)));
-    state.allSleeping.forEach((s) => ids.add(s.cellId));
-    return ids.size;
-}
-
-function persistCellsAnalyzed(completedAt, count) {
-    if (!completedAt || count == null) return;
-    try {
-        sessionStorage.setItem(STORAGE_KEY_CELLS_ANALYZED, JSON.stringify({ completedAt, count }));
-    } catch {
-        // ignore storage errors
-    }
-}
-
-function restoreCellsAnalyzed(pipelineStatus) {
-    if (!pipelineStatus || pipelineStatus.state === "IDLE") {
-        state.cellsAnalyzed = null;
-        return;
-    }
-    try {
-        const raw = sessionStorage.getItem(STORAGE_KEY_CELLS_ANALYZED);
-        if (!raw) return;
-        const parsed = JSON.parse(raw);
-        if (parsed.completedAt === pipelineStatus.completedAt) {
-            state.cellsAnalyzed = parsed.count;
-        }
-    } catch {
-        // ignore storage errors
-    }
-}
-
-function showBanner(tone, message) {
-    const banner = document.getElementById("global-banner");
-    banner.dataset.tone = tone;
-    document.getElementById("global-banner-text").textContent = message;
-    banner.classList.remove("hidden");
+function showBanner(type, message) {
+  el["global-banner"].className = `global-banner ${type}`;
+  el["global-banner-text"].textContent = message;
+  el["global-banner"].classList.remove("hidden");
 }
 
 function hideBanner() {
-    document.getElementById("global-banner").classList.add("hidden");
+  el["global-banner"].classList.add("hidden");
 }
 
-function td(text, className = "") {
-    const el = document.createElement("td");
-    el.textContent = text;
-    if (className) el.className = className;
-    return el;
+function setActionButtonsDisabled(disabled, labelMode = null) {
+  state.isRunning = disabled;
+  el["run-analysis-btn"].disabled = disabled;
+  el["ingest-late-btn"].disabled = disabled;
+  if (labelMode === "pipeline") {
+    el["run-analysis-btn"].textContent = "Running Pipeline...";
+  } else if (labelMode === "late") {
+    el["ingest-late-btn"].textContent = "Ingesting Late CSV...";
+  } else {
+    el["run-analysis-btn"].textContent = "Run Analysis";
+    el["ingest-late-btn"].textContent = "Ingest Late CSV";
+  }
 }
 
-function tdBadge(text, badgeClass) {
-    const el = document.createElement("td");
-    const span = document.createElement("span");
-    span.className = `badge ${badgeClass}`;
-    span.textContent = text;
-    el.appendChild(span);
-    return el;
+async function handleRunAnalysis() {
+  if (state.isRunning) return;
+  hideBanner();
+  const workers = Math.max(1, Number(el["worker-count"].value) || 4);
+  setActionButtonsDisabled(true, "pipeline");
+
+  try {
+    showBanner("info", `Step 1/3: Streaming KPI CSV ingestion with ${workers} worker(s)...`);
+    const pipelineRes = await apiRequest(`/api/pipeline/run?workers=${workers}`, { method: "POST" });
+    state.pipelineStatus = pipelineRes.data;
+
+    showBanner("info", "Step 2/3: Detecting 3-interval cell outages and site-level incidents...");
+    await apiRequest("/api/incidents/detect", { method: "POST" });
+
+    showBanner("info", "Step 3/3: Detecting Day 2 sleeping-cell suspects against Day 1 baselines...");
+    const sleepingRes = await apiRequest("/api/sleeping-cells/detect", { method: "POST" });
+    if (sleepingRes?.data && Number.isFinite(sleepingRes.data.cellsAnalyzed)) {
+      state.cellsAnalyzed = sleepingRes.data.cellsAnalyzed;
+      writeSessionValue(STORAGE_KEYS.cellsAnalyzed, String(state.cellsAnalyzed));
+    }
+
+    await loadDashboardData();
+    const p = state.pipelineStatus;
+    showBanner(
+      "success",
+      `Analysis complete (${p?.cleanReadings?.toLocaleString() ?? "?"} clean readings in ${p?.durationMs ?? "?"} ms, ${state.incidentsAll.length} site incidents, ${state.sleepingAll.length} sleeping suspects).`
+    );
+  } catch (err) {
+    showBanner("error", `Analysis failed: ${err.message}`);
+    await loadDashboardData().catch(() => {});
+  } finally {
+    setActionButtonsDisabled(false);
+  }
 }
 
-function detailCell(label, value, isMono = false) {
-    const box = document.createElement("div");
-    box.className = "detail-cell";
-    const k = document.createElement("div");
-    k.className = "detail-k";
-    k.textContent = label;
-    const v = document.createElement("div");
-    v.className = isMono ? "detail-v mono tabular" : "detail-v";
-    v.textContent = value;
-    box.append(k, v);
-    return box;
+async function handleIngestLate() {
+  if (state.isRunning) return;
+  hideBanner();
+  setActionButtonsDisabled(true, "late");
+
+  try {
+    showBanner("info", "Ingesting data/kpi_late.csv with R1 deduplication and recomputing downstream analytics...");
+    const res = await apiRequest("/api/pipeline/ingest-late", { method: "POST" });
+    state.lateResult = res.data;
+    writeSessionValue(STORAGE_KEYS.lateResult, state.lateResult);
+    await loadDashboardData();
+    const d = res.data || {};
+    showBanner(
+      "success",
+      `Late CSV processed (${d.rawRowsRead ?? 0} rows: ${d.insertedCount ?? 0} inserted, ${d.replacedCount ?? 0} replaced, ${d.ignoredCount ?? 0} ignored in ${d.durationMs ?? 0} ms).`
+    );
+  } catch (err) {
+    showBanner("error", `Late CSV ingestion failed: ${err.message}`);
+  } finally {
+    setActionButtonsDisabled(false);
+  }
 }
 
-function formatInt(num) {
-    return Number(num || 0).toLocaleString("en-US");
+async function loadDashboardData() {
+  try {
+    const [healthRes, pipeRes, analyticsRes, incRes, incSumRes, sleepRes, sleepSumRes] = await Promise.all([
+      apiRequest("/api/health"),
+      apiRequest("/api/pipeline/status"),
+      apiRequest("/api/analytics/summary"),
+      apiRequest("/api/incidents"),
+      apiRequest("/api/incidents/summary"),
+      apiRequest("/api/sleeping-cells"),
+      apiRequest("/api/sleeping-cells/summary"),
+    ]);
+
+    state.health = healthRes.data;
+    state.pipelineStatus = pipeRes.data;
+    state.analyticsSummary = analyticsRes.data;
+    state.incidentsAll = Array.isArray(incRes.data) ? incRes.data : [];
+    state.incidentsSummary = incSumRes.data;
+    state.sleepingAll = Array.isArray(sleepRes.data) ? sleepRes.data : [];
+    state.sleepingSummary = sleepSumRes.data;
+
+    populateFilterDropdowns();
+    await refreshFilteredTables(false);
+    renderAll();
+  } catch (err) {
+    setLeftState("error", `Unable to load backend telemetry: ${err.message}`);
+    showBanner("error", `Backend telemetry error: ${err.message}`);
+  }
 }
 
-function formatNumber(num, decimals = 2) {
-    return Number(num || 0).toLocaleString("en-US", {
-        minimumFractionDigits: decimals,
-        maximumFractionDigits: decimals
+function buildFilterQuery({ includeClassification = true } = {}) {
+  const params = new URLSearchParams();
+  if (state.filters.cluster) params.set("cluster", state.filters.cluster);
+  if (state.filters.vendor) params.set("vendor", state.filters.vendor);
+  if (state.filters.site) params.set("site", state.filters.site);
+  if (includeClassification && state.filters.classification) {
+    params.set("classification", state.filters.classification);
+  }
+  const qs = params.toString();
+  return qs ? `?${qs}` : "";
+}
+
+async function refreshFilteredTables(shouldRenderAll = true) {
+  try {
+    const incQuery = buildFilterQuery({ includeClassification: true });
+    const sleepQuery = buildFilterQuery({ includeClassification: false });
+    const [incRes, incSumRes, sleepRes, sleepSumRes] = await Promise.all([
+      apiRequest(`/api/incidents${incQuery}`),
+      apiRequest(`/api/incidents/summary${incQuery}`),
+      apiRequest(`/api/sleeping-cells${sleepQuery}`),
+      apiRequest(`/api/sleeping-cells/summary${sleepQuery}`),
+    ]);
+    state.incidentsFiltered = Array.isArray(incRes.data) ? incRes.data : [];
+    state.incidentsSummary = incSumRes.data;
+    state.sleepingFiltered = Array.isArray(sleepRes.data) ? sleepRes.data : [];
+    state.sleepingSummary = sleepSumRes.data;
+
+    if (shouldRenderAll) {
+      renderTopAndExecution();
+      renderClusterOverview();
+      renderTables();
+      renderActiveFilterChips();
+      renderInspector();
+    }
+  } catch (err) {
+    setLeftState("error", `Filter query failed: ${err.message}`);
+  }
+}
+
+function populateFilterDropdowns() {
+  const clusters = new Set();
+  const vendors = new Set();
+  const sites = new Set();
+
+  for (const inc of state.incidentsAll) {
+    if (inc.cluster) clusters.add(inc.cluster);
+    if (inc.vendor) vendors.add(inc.vendor);
+    if (inc.siteId) sites.add(inc.siteId);
+  }
+  for (const sc of state.sleepingAll) {
+    if (sc.cluster) clusters.add(sc.cluster);
+    if (sc.vendor) vendors.add(sc.vendor);
+    if (sc.siteId) sites.add(sc.siteId);
+  }
+  for (const vs of state.analyticsSummary?.vendorPrbStats || []) {
+    if (vs.vendor) vendors.add(vs.vendor);
+  }
+
+  fillSelectOptions(el["filter-cluster"], "All Clusters", [...clusters].sort(), state.filters.cluster);
+  fillSelectOptions(el["filter-vendor"], "All Vendors", [...vendors].sort(), state.filters.vendor);
+}
+
+function fillSelectOptions(selectEl, allLabel, values, currentValue) {
+  const prev = currentValue || "";
+  selectEl.innerHTML = `<option value="">${escapeHtml(allLabel)}</option>`;
+  for (const val of values) {
+    const opt = document.createElement("option");
+    opt.value = val;
+    opt.textContent = val;
+    if (val === prev) opt.selected = true;
+    selectEl.appendChild(opt);
+  }
+  if (prev && !values.includes(prev)) {
+    selectEl.value = "";
+  }
+}
+
+function clearAllFilters() {
+  state.filters = {
+    search: "",
+    cluster: "",
+    vendor: "",
+    site: "",
+    classification: "",
+  };
+  el["search-input"].value = "";
+  el["filter-cluster"].value = "";
+  el["filter-vendor"].value = "";
+  el["filter-site"].value = "";
+  el["filter-classification"].value = "";
+  refreshFilteredTables();
+}
+
+function renderAll() {
+  renderTopAndExecution();
+  renderClusterOverview();
+  renderNetworkHealthChart();
+  renderKpiBento();
+  renderAnalyticsCharts();
+  renderActiveFilterChips();
+  renderTables();
+  renderInspector();
+  renderHandoverSummary();
+}
+
+/* =========================================================================
+   1. TOP NAVIGATION & PIPELINE EXECUTION SUMMARY
+   ========================================================================= */
+function renderTopAndExecution() {
+  const health = state.health;
+  const pipe = state.pipelineStatus;
+  const cleanReadings = state.analyticsSummary?.cleanReadings ?? 0;
+
+  if (health) {
+    const dbOk = String(health.databaseStatus || "").toUpperCase() === "CONNECTED";
+    setChip(el["health-chip"], el["health-chip-text"], dbOk ? "ok" : "warn", `DB: ${health.databaseStatus || "OK"}`);
+    if (el["health-db-tag"]) {
+      el["health-db-tag"].textContent = `H2 ${health.databaseStatus || "UNKNOWN"}`;
+    }
+  } else {
+    setChip(el["health-chip"], el["health-chip-text"], "muted", "DB: Checking");
+  }
+
+  const pipeState = String(pipe?.state || "IDLE").toUpperCase();
+  let chipVariant = "muted";
+  let chipText = `Pipeline: ${pipeState}`;
+  if (pipeState === "COMPLETED") {
+    chipVariant = "ok";
+    chipText = `Pipeline: COMPLETED (${pipe.workers}w)`;
+  } else if (pipeState === "RUNNING") {
+    chipVariant = "warn";
+    chipText = `Pipeline: RUNNING (${pipe.workers}w)`;
+  } else if (pipeState === "FAILED") {
+    chipVariant = "danger";
+    chipText = "Pipeline: FAILED";
+  } else if (cleanReadings > 0) {
+    chipVariant = "ok";
+    chipText = `DB Seeded (${cleanReadings.toLocaleString()} rows)`;
+  }
+  setChip(el["pipeline-chip"], el["pipeline-chip-text"], chipVariant, chipText);
+
+  const lastTs = pipe?.completedAt || pipe?.startedAt || null;
+  el["last-analysis-ts"].textContent = lastTs
+    ? formatUtcTimestamp(lastTs)
+    : cleanReadings > 0
+      ? "Loaded from H2 state"
+      : "Not yet executed";
+
+  el["exec-state"].textContent =
+    pipeState === "IDLE" && cleanReadings > 0 ? "READY (H2)" : pipeState;
+  el["exec-raw"].textContent = pipe?.rawRows ? pipe.rawRows.toLocaleString() : cleanReadings ? cleanReadings.toLocaleString() : "--";
+  el["exec-clean"].textContent = (pipe?.cleanReadings || cleanReadings)
+    ? (pipe?.cleanReadings || cleanReadings).toLocaleString()
+    : "--";
+  el["exec-duration"].textContent = pipe?.durationMs ? `${pipe.durationMs.toLocaleString()} ms` : "--";
+  el["exec-throughput"].textContent = pipe?.rowsPerSecond
+    ? `${Math.round(pipe.rowsPerSecond).toLocaleString()} rows/s`
+    : "--";
+}
+
+function setChip(chipEl, textEl, variant, text) {
+  chipEl.className = `status-chip ${variant}`;
+  textEl.textContent = text;
+}
+
+/* =========================================================================
+   2. NETWORK HEALTH OVERVIEW (CLUSTER GRID + DOUGHNUT)
+   ========================================================================= */
+function buildClusterAggregation() {
+  const map = new Map();
+  const ensure = (name) => {
+    if (!map.has(name)) {
+      map.set(name, {
+        cluster: name,
+        siteIncidents: 0,
+        unplannedIncidents: 0,
+        plannedIncidents: 0,
+        cellIncidents: 0,
+        sleepingSuspects: 0,
+        affectedCells: new Set(),
+        vendors: new Set(),
+      });
+    }
+    return map.get(name);
+  };
+
+  for (const inc of state.incidentsAll) {
+    const name = inc.cluster || "UNASSIGNED";
+    const entry = ensure(name);
+    entry.siteIncidents += 1;
+    if (inc.classification === "UNPLANNED") entry.unplannedIncidents += 1;
+    else entry.plannedIncidents += 1;
+    if (inc.vendor) entry.vendors.add(inc.vendor);
+    for (const cid of inc.affectedCellIds || []) {
+      entry.affectedCells.add(cid);
+    }
+    entry.cellIncidents += Array.isArray(inc.cellIncidents)
+      ? inc.cellIncidents.length
+      : (inc.affectedCellIds || []).length;
+  }
+
+  for (const sc of state.sleepingAll) {
+    const name = sc.cluster || "UNASSIGNED";
+    const entry = ensure(name);
+    entry.sleepingSuspects += 1;
+    if (sc.cellId) entry.affectedCells.add(sc.cellId);
+    if (sc.vendor) entry.vendors.add(sc.vendor);
+  }
+
+  return [...map.values()].sort((a, b) => {
+    const scoreA = a.unplannedIncidents * 4 + a.sleepingSuspects * 3 + a.plannedIncidents;
+    const scoreB = b.unplannedIncidents * 4 + b.sleepingSuspects * 3 + b.plannedIncidents;
+    return scoreB - scoreA || a.cluster.localeCompare(b.cluster);
+  });
+}
+
+function renderClusterOverview() {
+  const clusters = buildClusterAggregation();
+  const container = el["cluster-overview-grid"];
+  if (!clusters.length) {
+    container.innerHTML = `<div class="empty-inline-box">No cluster incident or sleeping-cell telemetry loaded yet. Click <strong>Run Analysis</strong> to populate the cluster health grid.</div>`;
+    return;
+  }
+
+  container.innerHTML = clusters
+    .map((c) => {
+      let sev = "ok";
+      let sevLabel = "NOMINAL";
+      if (c.unplannedIncidents > 0 || c.sleepingSuspects > 0) {
+        sev = c.unplannedIncidents >= 2 || (c.unplannedIncidents >= 1 && c.sleepingSuspects >= 1) ? "danger" : "warn";
+        sevLabel = sev === "danger" ? "CRITICAL" : "DEGRADED";
+      } else if (c.plannedIncidents > 0) {
+        sev = "warn";
+        sevLabel = "MAINT";
+      }
+      const activeClass = state.filters.cluster === c.cluster ? " active-cluster" : "";
+      return `
+        <button type="button" class="cluster-tile${activeClass}" data-cluster="${escapeHtml(c.cluster)}" data-severity="${sev}">
+          <div class="cluster-tile-top">
+            <span class="cluster-name">${escapeHtml(c.cluster)}</span>
+            <span class="cluster-sev-tag sev-${sev}">${sevLabel}</span>
+          </div>
+          <div class="cluster-stats-line">
+            <span>Unpl <strong>${c.unplannedIncidents}</strong></span>
+            <span>Slp <strong>${c.sleepingSuspects}</strong></span>
+            <span>Plan <strong>${c.plannedIncidents}</strong></span>
+            <span>Cells <strong>${c.affectedCells.size}</strong></span>
+          </div>
+        </button>
+      `;
+    })
+    .join("");
+
+  container.querySelectorAll(".cluster-tile").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const targetCluster = btn.dataset.cluster;
+      state.filters.cluster = state.filters.cluster === targetCluster ? "" : targetCluster;
+      el["filter-cluster"].value = state.filters.cluster;
+      refreshFilteredTables();
     });
+  });
 }
 
-function formatTimestamp(isoStr) {
-    if (!isoStr) return "--";
-    return isoStr.replace("T", " ").replace(/\.\d+Z$/, "Z");
+function renderNetworkHealthChart() {
+  const ctx = el["network-health-chart"]?.getContext("2d");
+  if (!ctx || typeof Chart === "undefined") return;
+
+  destroyChart("networkHealth");
+
+  const affectedIncidentCells = new Set();
+  for (const inc of state.incidentsAll) {
+    for (const cid of inc.affectedCellIds || []) affectedIncidentCells.add(cid);
+  }
+  const sleepingCells = new Set(state.sleepingAll.map((s) => s.cellId));
+  const combinedAffected = new Set([...affectedIncidentCells, ...sleepingCells]);
+
+  const totalCells = state.cellsAnalyzed;
+  const incidentOnlyCount = [...affectedIncidentCells].filter((id) => !sleepingCells.has(id)).length;
+  const sleepingCount = sleepingCells.size;
+  const healthyCount = totalCells && totalCells >= combinedAffected.size ? totalCells - combinedAffected.size : null;
+
+  const labels = [];
+  const data = [];
+  const colors = [];
+
+  if (healthyCount !== null) {
+    labels.push("Healthy / Nominal");
+    data.push(healthyCount);
+    colors.push(PALETTE.cyan);
+  }
+  labels.push("Incident-Impacted");
+  data.push(incidentOnlyCount);
+  colors.push(PALETTE.amber);
+
+  labels.push("Sleeping Suspects");
+  data.push(sleepingCount);
+  colors.push(PALETTE.red);
+
+  if (data.every((v) => v === 0)) {
+    labels.splice(0, labels.length, "Awaiting Telemetry");
+    data.splice(0, data.length, 1);
+    colors.splice(0, colors.length, PALETTE.slate);
+  }
+
+  el["health-viz-sub"].textContent =
+    totalCells !== null
+      ? `${healthyCount ?? 0} nominal vs ${combinedAffected.size} impacted across ${totalCells} cells`
+      : `${combinedAffected.size} impacted cells (${incidentOnlyCount} outage, ${sleepingCount} sleeping)`;
+
+  state.charts.networkHealth = new Chart(ctx, {
+    type: "doughnut",
+    data: {
+      labels,
+      datasets: [
+        {
+          data,
+          backgroundColor: colors,
+          borderColor: "#0f172a",
+          borderWidth: 2,
+          hoverOffset: 4,
+        },
+      ],
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      cutout: "66%",
+      plugins: {
+        legend: {
+          position: "bottom",
+          labels: { padding: 10, font: { size: 10 } },
+        },
+      },
+    },
+  });
 }
 
-function formatShortUtc(isoStr) {
-    if (!isoStr) return "--";
-    // e.g. "12-08 03:55"
-    return isoStr.slice(5, 16).replace("T", " ");
+/* =========================================================================
+   3. KPI BENTO GRID + REAL-DATA SVG SPARKLINES
+   ========================================================================= */
+function renderKpiBento() {
+  const analytics = state.analyticsSummary;
+  const pipe = state.pipelineStatus;
+  const cleanReadings = analytics?.cleanReadings ?? 0;
+
+  const affectedCells = new Set();
+  let plannedCount = 0;
+  let unplannedCount = 0;
+  for (const inc of state.incidentsAll) {
+    for (const cid of inc.affectedCellIds || []) affectedCells.add(cid);
+    if (inc.classification === "UNPLANNED") unplannedCount += 1;
+    else plannedCount += 1;
+  }
+  for (const sc of state.sleepingAll) {
+    if (sc.cellId) affectedCells.add(sc.cellId);
+  }
+
+  const vendorStats = analytics?.vendorPrbStats || [];
+  const vendorNonNull = vendorStats.map((v) => v.nonNullCount || 0);
+  const vendorMeans = vendorStats.map((v) =>
+    v.normalizedMean !== null && v.normalizedMean !== undefined ? Number(v.normalizedMean) : 0
+  );
+
+  // 1. Cells
+  if (state.cellsAnalyzed !== null) {
+    el["kpi-total-cells"].textContent = state.cellsAnalyzed.toLocaleString();
+    el["kpi-cells-pill"].textContent = `${affectedCells.size} impacted`;
+    el["kpi-cells-pill"].className = `kpi-pill ${affectedCells.size > 0 ? "pill-amber" : "pill-cyan"}`;
+    el["kpi-total-cells-sub"].textContent = `${state.cellsAnalyzed - affectedCells.size} nominal cells`;
+  } else {
+    el["kpi-total-cells"].textContent = affectedCells.size ? `${affectedCells.size}*` : "--";
+    el["kpi-cells-pill"].textContent = affectedCells.size ? "Impacted only" : "Idle";
+    el["kpi-cells-pill"].className = `kpi-pill ${affectedCells.size ? "pill-amber" : "pill-cyan"}`;
+    el["kpi-total-cells-sub"].textContent = "Run Analysis for full cell count";
+  }
+  const clusterCellCounts = buildClusterAggregation().map((c) => c.affectedCells.size);
+  renderSparkBars(el["spark-cells"], clusterCellCounts.length ? clusterCellCounts : [0], PALETTE.cyan);
+
+  // 2. KPI Readings
+  el["kpi-readings"].textContent = cleanReadings ? cleanReadings.toLocaleString() : "--";
+  const lateSuffix = state.lateResult
+    ? `+${state.lateResult.insertedCount || 0} ins / ${state.lateResult.replacedCount || 0} repl`
+    : "Deduplicated R1";
+  el["kpi-readings-pill"].textContent = cleanReadings ? "Canonical" : "Empty";
+  el["kpi-readings-pill"].className = `kpi-pill ${cleanReadings ? "pill-teal" : "pill-amber"}`;
+  el["kpi-readings-sub"].textContent = lateSuffix;
+  renderSparkBars(el["spark-readings"], vendorNonNull.length ? vendorNonNull : [0], PALETTE.teal);
+
+  // 3. Site Incidents
+  const totalSiteInc = state.incidentsAll.length;
+  const totalCellInc = state.incidentsAll.reduce((acc, inc) => acc + (inc.cellIncidents?.length || 0), 0);
+  el["kpi-incidents"].textContent = totalSiteInc.toLocaleString();
+  el["kpi-incidents-pill"].textContent = `${totalCellInc} cell-level`;
+  el["kpi-incidents-pill"].className = `kpi-pill ${totalSiteInc > 0 ? "pill-amber" : "pill-cyan"}`;
+  el["kpi-incidents-sub"].textContent = `${plannedCount} planned / ${unplannedCount} unplanned`;
+  renderSparkBars(
+    el["spark-incidents"],
+    buildClusterAggregation().map((c) => c.siteIncidents),
+    PALETTE.amber
+  );
+
+  // 4. Unplanned Incidents
+  el["kpi-unplanned"].textContent = unplannedCount.toLocaleString();
+  const unplannedRatio = totalSiteInc > 0 ? Math.round((unplannedCount / totalSiteInc) * 100) : 0;
+  el["kpi-unplanned-pill"].textContent = totalSiteInc > 0 ? `${unplannedRatio}% of total` : "0%";
+  el["kpi-unplanned-pill"].className = `kpi-pill ${unplannedCount > 0 ? "pill-red" : "pill-cyan"}`;
+  el["kpi-unplanned-sub"].textContent = unplannedCount > 0 ? "Outside maintenance windows" : "No unplanned outages";
+  renderSparkBars(
+    el["spark-unplanned"],
+    buildClusterAggregation().map((c) => c.unplannedIncidents),
+    PALETTE.red
+  );
+
+  // 5. Sleeping Suspects
+  const highConf = state.sleepingAll.filter((s) => s.confidence === "HIGH").length;
+  el["kpi-sleeping"].textContent = state.sleepingAll.length.toLocaleString();
+  el["kpi-sleeping-pill"].textContent = `${highConf} HIGH conf`;
+  el["kpi-sleeping-pill"].className = `kpi-pill ${state.sleepingAll.length > 0 ? "pill-red" : "pill-cyan"}`;
+  el["kpi-sleeping-sub"].textContent = `${state.sleepingAll.length - highConf} MEDIUM / Day 2 zero-delta`;
+  renderSparkBars(
+    el["spark-sleeping"],
+    state.sleepingAll.map((s) => Math.abs(Number(s.trafficChangePercent) || 0)),
+    PALETTE.red
+  );
+
+  // 6. Mean PRB
+  const meanPrb = analytics?.meanPrbPercent;
+  el["kpi-prb"].textContent = meanPrb !== null && meanPrb !== undefined ? `${Number(meanPrb).toFixed(2)}%` : "--";
+  const highPrbVendor = vendorStats.reduce(
+    (best, cur) => ((cur.normalizedMean || 0) > (best?.normalizedMean || 0) ? cur : best),
+    null
+  );
+  el["kpi-prb-pill"].textContent = highPrbVendor
+    ? `Peak: ${highPrbVendor.vendor}`
+    : "Normalized";
+  el["kpi-prb-pill"].className = `kpi-pill ${meanPrb > 75 ? "pill-amber" : "pill-cyan"}`;
+  el["kpi-prb-sub"].textContent = "CHARLIE scaled x100; NULLs excluded";
+  renderSparkLine(el["spark-prb"], vendorMeans.length ? vendorMeans : [0], PALETTE.cyan);
+
+  // 7. Total Traffic
+  const totalGb = analytics?.totalTrafficGb;
+  el["kpi-traffic"].textContent =
+    totalGb !== null && totalGb !== undefined
+      ? `${Number(totalGb).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} GB`
+      : "--";
+  const day1SuspectGb = state.sleepingAll.reduce((acc, s) => acc + (Number(s.day1TrafficGb) || 0), 0);
+  const day2SuspectGb = state.sleepingAll.reduce((acc, s) => acc + (Number(s.day2TrafficGb) || 0), 0);
+  el["kpi-traffic-pill"].textContent = "Decimal GB";
+  el["kpi-traffic-pill"].className = "kpi-pill pill-teal";
+  el["kpi-traffic-sub"].textContent = state.sleepingAll.length
+    ? `Suspects D1 ${day1SuspectGb.toFixed(1)} -> D2 ${day2SuspectGb.toFixed(1)} GB`
+    : "R3 counter-delta sum";
+  renderSparkBars(
+    el["spark-traffic"],
+    state.sleepingAll.length ? state.sleepingAll.map((s) => Number(s.day1TrafficGb) || 0) : [0],
+    PALETTE.teal
+  );
+
+  // 8. Pipeline Performance
+  if (pipe?.rowsPerSecond) {
+    el["kpi-throughput"].textContent = `${Math.round(pipe.rowsPerSecond).toLocaleString()} r/s`;
+    el["kpi-perf-pill"].textContent = `${pipe.workers} worker(s)`;
+    el["kpi-perf-pill"].className = "kpi-pill pill-teal";
+    el["kpi-throughput-sub"].textContent = `${pipe.rawRows.toLocaleString()} rows in ${pipe.durationMs} ms`;
+    renderSparkBars(el["spark-throughput"], [pipe.rawRows, pipe.cleanReadings, Math.round(pipe.rowsPerSecond)], PALETTE.indigo);
+  } else {
+    el["kpi-throughput"].textContent = "--";
+    el["kpi-perf-pill"].textContent = "Not benchmarked";
+    el["kpi-perf-pill"].className = "kpi-pill pill-cyan";
+    el["kpi-throughput-sub"].textContent = "Click Run Analysis to measure throughput";
+    renderSparkBars(el["spark-throughput"], [0], PALETTE.slate);
+  }
 }
 
-function formatTimeUtc(isoStr) {
-    if (!isoStr) return "--";
-    return isoStr.slice(11, 16);
+function renderSparkBars(svgEl, values, color) {
+  if (!svgEl) return;
+  const nums = (values && values.length ? values : [0]).map((v) => Math.max(0, Number(v) || 0));
+  const max = Math.max(...nums, 1);
+  const w = 120;
+  const h = 28;
+  const pad = 2;
+  const count = nums.length;
+  const slot = (w - pad * 2) / Math.max(count, 1);
+  const barW = Math.max(3, Math.min(18, slot - 2));
+
+  const rects = nums
+    .map((val, idx) => {
+      const barH = Math.max(val > 0 ? 3 : 2, (val / max) * (h - 4));
+      const x = pad + idx * slot + (slot - barW) / 2;
+      const y = h - barH;
+      const opacity = val === 0 ? 0.25 : 0.72 + (idx / Math.max(count, 1)) * 0.28;
+      return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${barH.toFixed(
+        1
+      )}" rx="1.5" fill="${color}" fill-opacity="${opacity.toFixed(2)}"/>`;
+    })
+    .join("");
+  svgEl.innerHTML = `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-hidden="true">${rects}</svg>`;
+}
+
+function renderSparkLine(svgEl, values, color) {
+  if (!svgEl) return;
+  const nums = (values && values.length >= 2 ? values : [values?.[0] || 0, values?.[0] || 0]).map(
+    (v) => Number(v) || 0
+  );
+  const min = Math.min(...nums, 0);
+  const max = Math.max(...nums, 1);
+  const span = Math.max(max - min, 1);
+  const w = 120;
+  const h = 28;
+  const pts = nums.map((val, idx) => {
+    const x = (idx / Math.max(nums.length - 1, 1)) * (w - 8) + 4;
+    const y = h - 4 - ((val - min) / span) * (h - 8);
+    return [x, y];
+  });
+  const lineD = pts.map((p, i) => `${i === 0 ? "M" : "L"}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(" ");
+  const areaD = `${lineD} L${pts[pts.length - 1][0].toFixed(1)},${h} L${pts[0][0].toFixed(1)},${h} Z`;
+  const dots = pts
+    .map((p) => `<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="2.2" fill="${color}"/>`)
+    .join("");
+  svgEl.innerHTML = `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-hidden="true"><path d="${areaD}" fill="${color}" fill-opacity="0.16"/><path d="${lineD}" fill="none" stroke="${color}" stroke-width="1.8" stroke-linecap="round"/>${dots}</svg>`;
+}
+
+/* =========================================================================
+   4. ANALYTICS CHARTS A, B, C, D, E, F (STRICTLY FROM REAL API DATA)
+   ========================================================================= */
+function destroyChart(key) {
+  if (state.charts[key]) {
+    state.charts[key].destroy();
+    state.charts[key] = null;
+  }
+}
+
+function toggleEmpty(emptyEl, isEmpty, message = "No data available.") {
+  if (!emptyEl) return;
+  if (isEmpty) {
+    emptyEl.textContent = message;
+    emptyEl.classList.remove("hidden");
+  } else {
+    emptyEl.classList.add("hidden");
+  }
+}
+
+function renderAnalyticsCharts() {
+  renderChartATrafficComparison();
+  renderChartBPrbDistribution();
+  renderChartCAvailabilityTimeline();
+  renderChartDIncidentTimeline();
+  renderChartEClusterComparison();
+  renderChartFVendorPerformance();
+}
+
+// Chart A: Sleeping-cell Day 1 vs Day 2 Traffic Comparison (only real Day 1 vs Day 2 traffic breakdown exposed by API)
+function renderChartATrafficComparison() {
+  const canvas = el["traffic-trend-chart"];
+  const emptyEl = el["traffic-chart-empty"];
+  if (!canvas || typeof Chart === "undefined") return;
+
+  destroyChart("trafficTrend");
+
+  const suspects = state.sleepingAll;
+  if (!suspects.length) {
+    toggleEmpty(emptyEl, true, "No sleeping-cell Day 1 vs Day 2 traffic breakdown available yet. Run Analysis to populate.");
+    return;
+  }
+  toggleEmpty(emptyEl, false);
+
+  const labels = suspects.map((s) => `${s.cellId} (${s.vendor})`);
+  const day1Data = suspects.map((s) => Number(s.day1TrafficGb) || 0);
+  const day2Data = suspects.map((s) => Number(s.day2TrafficGb) || 0);
+
+  state.charts.trafficTrend = new Chart(canvas.getContext("2d"), {
+    type: "bar",
+    data: {
+      labels,
+      datasets: [
+        {
+          label: "Day 1 Baseline (GB)",
+          data: day1Data,
+          backgroundColor: PALETTE.cyan,
+          borderRadius: 4,
+        },
+        {
+          label: "Day 2 Observed (GB)",
+          data: day2Data,
+          backgroundColor: PALETTE.red,
+          borderRadius: 4,
+        },
+      ],
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: {
+        tooltip: {
+          callbacks: {
+            afterBody: (items) => {
+              const idx = items[0]?.dataIndex;
+              const s = suspects[idx];
+              if (!s) return "";
+              return [
+                `Change: ${Number(s.trafficChangePercent).toFixed(2)}%`,
+                `Busy Zero Intervals: ${s.busyZeroIntervals}`,
+              ];
+            },
+          },
+        },
+      },
+      scales: {
+        y: {
+          beginAtZero: true,
+          title: { display: true, text: "Traffic Volume (Decimal GB)", color: PALETTE.tick },
+        },
+      },
+    },
+  });
+}
+
+// Chart B: Vendor Normalized PRB Spread (Min, P50, Mean, P95, Max)
+function renderChartBPrbDistribution() {
+  const canvas = el["prb-dist-chart"];
+  const emptyEl = el["prb-chart-empty"];
+  if (!canvas || typeof Chart === "undefined") return;
+
+  destroyChart("prbDist");
+
+  const stats = state.analyticsSummary?.vendorPrbStats || [];
+  if (!stats.length) {
+    toggleEmpty(emptyEl, true, "No vendor PRB statistics returned yet. Run Analysis to compute PRB spread.");
+    return;
+  }
+  toggleEmpty(emptyEl, false);
+
+  const scaleToPct = (rawVal, scale) => {
+    if (rawVal === null || rawVal === undefined) return 0;
+    return scale === "0..1" ? Number(rawVal) * 100 : Number(rawVal);
+  };
+
+  const labels = stats.map((v) => `${v.vendor} (${v.scale})`);
+  state.charts.prbDist = new Chart(canvas.getContext("2d"), {
+    type: "bar",
+    data: {
+      labels,
+      datasets: [
+        {
+          label: "Min %",
+          data: stats.map((v) => round2(scaleToPct(v.rawMin, v.scale))),
+          backgroundColor: PALETTE.slateSoft,
+          borderColor: PALETTE.slate,
+          borderWidth: 1,
+          borderRadius: 3,
+        },
+        {
+          label: "Median P50 %",
+          data: stats.map((v) => round2(scaleToPct(v.rawP50, v.scale))),
+          backgroundColor: PALETTE.teal,
+          borderRadius: 3,
+        },
+        {
+          label: "Mean %",
+          data: stats.map((v) => round2(v.normalizedMean || 0)),
+          backgroundColor: PALETTE.cyan,
+          borderRadius: 3,
+        },
+        {
+          label: "P95 %",
+          data: stats.map((v) => round2(scaleToPct(v.rawP95, v.scale))),
+          backgroundColor: PALETTE.amber,
+          borderRadius: 3,
+        },
+        {
+          label: "Max %",
+          data: stats.map((v) => round2(scaleToPct(v.rawMax, v.scale))),
+          backgroundColor: PALETTE.red,
+          borderRadius: 3,
+        },
+      ],
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: {
+        tooltip: {
+          callbacks: {
+            afterBody: (items) => {
+              const v = stats[items[0]?.dataIndex];
+              if (!v) return "";
+              return [
+                `Non-NULL rows: ${Number(v.nonNullCount).toLocaleString()}`,
+                `NULL rows excluded: ${Number(v.nullCount).toLocaleString()}`,
+              ];
+            },
+          },
+        },
+      },
+      scales: {
+        y: {
+          beginAtZero: true,
+          max: 100,
+          title: { display: true, text: "Normalized PRB Utilization (%)", color: PALETTE.tick },
+        },
+      },
+    },
+  });
+}
+
+// Chart C: 48-Hour Hourly Anomaly Timeline (Down Cell-Intervals vs Sleeping Zero-Traffic Intervals)
+function renderChartCAvailabilityTimeline() {
+  const canvas = el["availability-timeline-chart"];
+  const emptyEl = el["avail-chart-empty"];
+  if (!canvas || typeof Chart === "undefined") return;
+
+  destroyChart("availabilityTimeline");
+
+  const buckets = new Map();
+  let minMs = Infinity;
+  let maxMs = -Infinity;
+
+  const trackMs = (ms) => {
+    if (Number.isFinite(ms)) {
+      if (ms < minMs) minMs = ms;
+      if (ms > maxMs) maxMs = ms;
+    }
+  };
+
+  for (const inc of state.incidentsAll) {
+    for (const ci of inc.cellIncidents || []) {
+      const s = Date.parse(ci.startTimestamp);
+      const e = Date.parse(ci.endTimestamp);
+      if (!Number.isFinite(s) || !Number.isFinite(e)) continue;
+      trackMs(s);
+      trackMs(e);
+      for (let t = s; t < e; t += 5 * 60 * 1000) {
+        const hourKey = Math.floor(t / 3600000) * 3600000;
+        if (!buckets.has(hourKey)) buckets.set(hourKey, { outageIntervals: 0, sleepingZeroIntervals: 0 });
+        buckets.get(hourKey).outageIntervals += 1;
+      }
+    }
+  }
+
+  for (const sc of state.sleepingAll) {
+    for (const st of sc.streaks || []) {
+      const s = Date.parse(st.startTimestamp);
+      const e = Date.parse(st.endTimestamp);
+      if (!Number.isFinite(s) || !Number.isFinite(e)) continue;
+      trackMs(s);
+      trackMs(e);
+      for (let t = s; t <= e; t += 5 * 60 * 1000) {
+        const hourKey = Math.floor(t / 3600000) * 3600000;
+        if (!buckets.has(hourKey)) buckets.set(hourKey, { outageIntervals: 0, sleepingZeroIntervals: 0 });
+        buckets.get(hourKey).sleepingZeroIntervals += 1;
+      }
+    }
+  }
+
+  if (!buckets.size) {
+    toggleEmpty(emptyEl, true, "No outage or sleeping-cell streak intervals recorded yet.");
+    return;
+  }
+  toggleEmpty(emptyEl, false);
+
+  const startHour = Math.floor(minMs / 3600000) * 3600000;
+  const endHour = Math.floor(maxMs / 3600000) * 3600000;
+  const hourKeys = [];
+  for (let h = startHour; h <= endHour; h += 3600000) {
+    hourKeys.push(h);
+  }
+
+  const labels = hourKeys.map((h) => formatShortHourUtc(h));
+  const outageSeries = hourKeys.map((h) => buckets.get(h)?.outageIntervals || 0);
+  const sleepingSeries = hourKeys.map((h) => buckets.get(h)?.sleepingZeroIntervals || 0);
+
+  state.charts.availabilityTimeline = new Chart(canvas.getContext("2d"), {
+    type: "bar",
+    data: {
+      labels,
+      datasets: [
+        {
+          label: "Cell Outage Intervals (avail_sec = 0)",
+          data: outageSeries,
+          backgroundColor: PALETTE.amber,
+          borderRadius: 2,
+          stack: "anomalies",
+        },
+        {
+          label: "Sleeping Zero-Traffic Streak Intervals",
+          data: sleepingSeries,
+          backgroundColor: PALETTE.red,
+          borderRadius: 2,
+          stack: "anomalies",
+        },
+      ],
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      scales: {
+        x: {
+          stacked: true,
+          ticks: { maxRotation: 0, autoSkip: true, maxTicksLimit: 12 },
+        },
+        y: {
+          stacked: true,
+          beginAtZero: true,
+          title: { display: true, text: "5-Min Cell-Intervals / Hour", color: PALETTE.tick },
+        },
+      },
+    },
+  });
+}
+
+// Chart D: Interactive 48-Hour Incident Timeline (click any bar to inspect incident)
+function renderChartDIncidentTimeline() {
+  const canvas = el["incident-timeline-chart"];
+  const emptyEl = el["incident-timeline-empty"];
+  if (!canvas || typeof Chart === "undefined") return;
+
+  destroyChart("incidentTimeline");
+
+  const incidents = [...state.incidentsAll].sort(
+    (a, b) => Date.parse(a.startTimestamp) - Date.parse(b.startTimestamp)
+  );
+  if (!incidents.length) {
+    toggleEmpty(emptyEl, true, "No site-level incidents detected yet. Run Analysis to populate the timeline.");
+    return;
+  }
+  toggleEmpty(emptyEl, false);
+
+  const times = incidents.flatMap((inc) => [Date.parse(inc.startTimestamp), Date.parse(inc.endTimestamp)]);
+  const minTime = Math.min(...times);
+  const maxTime = Math.max(...times);
+
+  const labels = incidents.map((inc) => `${inc.incidentId} (${inc.siteId})`);
+  const plannedData = incidents.map((inc) =>
+    inc.classification === "PLANNED"
+      ? [Date.parse(inc.startTimestamp), Date.parse(inc.endTimestamp)]
+      : null
+  );
+  const unplannedData = incidents.map((inc) =>
+    inc.classification === "UNPLANNED"
+      ? [Date.parse(inc.startTimestamp), Date.parse(inc.endTimestamp)]
+      : null
+  );
+
+  state.charts.incidentTimeline = new Chart(canvas.getContext("2d"), {
+    type: "bar",
+    data: {
+      labels,
+      datasets: [
+        {
+          label: "UNPLANNED Outage Window",
+          data: unplannedData,
+          backgroundColor: incidents.map((inc) =>
+            inc.incidentId === state.selectedIncidentId ? "#fb7185" : PALETTE.red
+          ),
+          borderColor: incidents.map((inc) =>
+            inc.incidentId === state.selectedIncidentId ? "#ffffff" : "transparent"
+          ),
+          borderWidth: 1.5,
+          borderRadius: 4,
+          borderSkipped: false,
+          barThickness: 12,
+        },
+        {
+          label: "PLANNED Maintenance Window",
+          data: plannedData,
+          backgroundColor: incidents.map((inc) =>
+            inc.incidentId === state.selectedIncidentId ? "#67e8f9" : PALETTE.cyan
+          ),
+          borderColor: incidents.map((inc) =>
+            inc.incidentId === state.selectedIncidentId ? "#ffffff" : "transparent"
+          ),
+          borderWidth: 1.5,
+          borderRadius: 4,
+          borderSkipped: false,
+          barThickness: 12,
+        },
+      ],
+    },
+    options: {
+      indexAxis: "y",
+      responsive: true,
+      maintainAspectRatio: false,
+      onClick: (_event, elements) => {
+        if (!elements || !elements.length) return;
+        const idx = elements[0].index;
+        const target = incidents[idx];
+        if (target) {
+          setTimeout(() => selectIncidentFromTimeline(target.incidentId), 0);
+        }
+      },
+      onHover: (event, elements) => {
+        if (event?.native?.target) {
+          event.native.target.style.cursor = elements.length ? "pointer" : "default";
+        }
+      },
+      plugins: {
+        tooltip: {
+          callbacks: {
+            label: (ctx) => {
+              const inc = incidents[ctx.dataIndex];
+              if (!inc) return "";
+              return [
+                `${inc.classification} • ${inc.cluster} • ${inc.vendor}`,
+                `Window: ${formatUtcTimestamp(inc.startTimestamp)} -> ${formatUtcTimestamp(inc.endTimestamp)}`,
+                `Duration: ${inc.durationMinutes} min • Cells: ${(inc.affectedCellIds || []).join(", ")}`,
+                "Click bar to open in Inspector",
+              ];
+            },
+          },
+        },
+      },
+      scales: {
+        x: {
+          type: "linear",
+          min: minTime - 30 * 60 * 1000,
+          max: maxTime + 30 * 60 * 1000,
+          ticks: {
+            maxTicksLimit: 9,
+            callback: (val) => formatShortHourUtc(Number(val)),
+          },
+          title: { display: true, text: "Incident Interval (UTC Timeline)", color: PALETTE.tick },
+        },
+        y: {
+          ticks: { font: { size: 10 } },
+        },
+      },
+    },
+  });
+  state.charts.incidentTimeline.$nocIncidents = incidents;
+}
+
+function updateIncidentTimelineHighlight() {
+  const chart = state.charts.incidentTimeline;
+  if (!chart || !chart.$nocIncidents) return;
+  const incidents = chart.$nocIncidents;
+  const [unplannedDs, plannedDs] = chart.data.datasets;
+  if (unplannedDs) {
+    unplannedDs.backgroundColor = incidents.map((inc) =>
+      inc.incidentId === state.selectedIncidentId ? "#fb7185" : PALETTE.red
+    );
+    unplannedDs.borderColor = incidents.map((inc) =>
+      inc.incidentId === state.selectedIncidentId ? "#ffffff" : "transparent"
+    );
+  }
+  if (plannedDs) {
+    plannedDs.backgroundColor = incidents.map((inc) =>
+      inc.incidentId === state.selectedIncidentId ? "#67e8f9" : PALETTE.cyan
+    );
+    plannedDs.borderColor = incidents.map((inc) =>
+      inc.incidentId === state.selectedIncidentId ? "#ffffff" : "transparent"
+    );
+  }
+  chart.update("none");
+}
+
+function selectIncidentFromTimeline(incidentId) {
+  state.activeTab = "incidents";
+  updateTabButtons();
+  state.selectedIncidentId = incidentId;
+
+  const isVisible = state.incidentsFiltered.some((inc) => inc.incidentId === incidentId);
+  if (!isVisible) {
+    clearAllFilters();
+    state.selectedIncidentId = incidentId;
+  } else {
+    renderTables();
+    renderInspector();
+    updateIncidentTimelineHighlight();
+  }
+
+  el["inspector-content"]?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+// Chart E: Cluster Health Comparison
+function renderChartEClusterComparison() {
+  const canvas = el["cluster-comparison-chart"];
+  const emptyEl = el["cluster-chart-empty"];
+  if (!canvas || typeof Chart === "undefined") return;
+
+  destroyChart("clusterComparison");
+
+  const clusters = buildClusterAggregation();
+  if (!clusters.length) {
+    toggleEmpty(emptyEl, true, "No cluster comparison data available.");
+    return;
+  }
+  toggleEmpty(emptyEl, false);
+
+  state.charts.clusterComparison = new Chart(canvas.getContext("2d"), {
+    type: "bar",
+    data: {
+      labels: clusters.map((c) => c.cluster),
+      datasets: [
+        {
+          label: "Affected Cells",
+          data: clusters.map((c) => c.affectedCells.size),
+          backgroundColor: PALETTE.indigo,
+          borderRadius: 3,
+        },
+        {
+          label: "Unplanned Incidents",
+          data: clusters.map((c) => c.unplannedIncidents),
+          backgroundColor: PALETTE.red,
+          borderRadius: 3,
+        },
+        {
+          label: "Planned Incidents",
+          data: clusters.map((c) => c.plannedIncidents),
+          backgroundColor: PALETTE.cyan,
+          borderRadius: 3,
+        },
+        {
+          label: "Sleeping Suspects",
+          data: clusters.map((c) => c.sleepingSuspects),
+          backgroundColor: PALETTE.amber,
+          borderRadius: 3,
+        },
+      ],
+    },
+    options: {
+      indexAxis: "y",
+      responsive: true,
+      maintainAspectRatio: false,
+      scales: {
+        x: {
+          beginAtZero: true,
+          ticks: { stepSize: 1 },
+          title: { display: true, text: "Count", color: PALETTE.tick },
+        },
+      },
+    },
+  });
+}
+
+// Chart F: Vendor Performance Comparison + Vendor Stats Table
+function renderChartFVendorPerformance() {
+  const canvas = el["vendor-comparison-chart"];
+  const emptyEl = el["vendor-chart-empty"];
+  if (!canvas || typeof Chart === "undefined") return;
+
+  destroyChart("vendorComparison");
+
+  const prbStats = state.analyticsSummary?.vendorPrbStats || [];
+  const vendors = [...new Set([
+    ...prbStats.map((v) => v.vendor),
+    ...state.incidentsAll.map((i) => i.vendor),
+    ...state.sleepingAll.map((s) => s.vendor),
+  ].filter(Boolean))].sort();
+
+  if (!vendors.length) {
+    toggleEmpty(emptyEl, true, "No vendor statistics loaded yet.");
+    el["vendor-stats-table-wrap"].innerHTML = "";
+    return;
+  }
+  toggleEmpty(emptyEl, false);
+
+  const byVendor = new Map(vendors.map((v) => [
+    v,
+    {
+      vendor: v,
+      prb: prbStats.find((p) => p.vendor === v) || null,
+      siteIncidents: 0,
+      unplannedIncidents: 0,
+      affectedCells: new Set(),
+      sleepingSuspects: 0,
+    },
+  ]));
+
+  for (const inc of state.incidentsAll) {
+    const entry = byVendor.get(inc.vendor);
+    if (!entry) continue;
+    entry.siteIncidents += 1;
+    if (inc.classification === "UNPLANNED") entry.unplannedIncidents += 1;
+    for (const cid of inc.affectedCellIds || []) entry.affectedCells.add(cid);
+  }
+  for (const sc of state.sleepingAll) {
+    const entry = byVendor.get(sc.vendor);
+    if (!entry) continue;
+    entry.sleepingSuspects += 1;
+    if (sc.cellId) entry.affectedCells.add(sc.cellId);
+  }
+
+  const rows = [...byVendor.values()];
+
+  state.charts.vendorComparison = new Chart(canvas.getContext("2d"), {
+    type: "bar",
+    data: {
+      labels: rows.map((r) => r.vendor),
+      datasets: [
+        {
+          label: "Mean PRB (%)",
+          data: rows.map((r) => round2(r.prb?.normalizedMean || 0)),
+          backgroundColor: PALETTE.cyan,
+          borderRadius: 4,
+          yAxisID: "yPrb",
+        },
+        {
+          label: "Affected Cells",
+          data: rows.map((r) => r.affectedCells.size),
+          backgroundColor: PALETTE.indigo,
+          borderRadius: 4,
+          yAxisID: "yCounts",
+        },
+        {
+          label: "Site Incidents",
+          data: rows.map((r) => r.siteIncidents),
+          backgroundColor: PALETTE.amber,
+          borderRadius: 4,
+          yAxisID: "yCounts",
+        },
+        {
+          label: "Sleeping Suspects",
+          data: rows.map((r) => r.sleepingSuspects),
+          backgroundColor: PALETTE.red,
+          borderRadius: 4,
+          yAxisID: "yCounts",
+        },
+      ],
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      scales: {
+        yPrb: {
+          type: "linear",
+          position: "left",
+          beginAtZero: true,
+          max: 100,
+          title: { display: true, text: "Mean PRB (%)", color: PALETTE.cyan },
+        },
+        yCounts: {
+          type: "linear",
+          position: "right",
+          beginAtZero: true,
+          grid: { drawOnChartArea: false },
+          title: { display: true, text: "Incidents / Cells", color: PALETTE.tick },
+        },
+      },
+    },
+  });
+
+  el["vendor-stats-table-wrap"].innerHTML = `
+    <div class="mini-table-wrap">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>Vendor</th>
+            <th>PRB Scale</th>
+            <th>Mean PRB</th>
+            <th>P95 (raw)</th>
+            <th>Site Inc.</th>
+            <th>Sleeping</th>
+            <th>Non-NULL Rows</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${rows
+            .map((r) => {
+              const p = r.prb;
+              return `
+                <tr>
+                  <td><strong>${escapeHtml(r.vendor)}</strong></td>
+                  <td class="mono">${escapeHtml(p?.scale || "--")}</td>
+                  <td class="mono">${p?.normalizedMean != null ? `${Number(p.normalizedMean).toFixed(2)}%` : "--"}</td>
+                  <td class="mono">${p?.rawP95 != null ? Number(p.rawP95).toFixed(3) : "--"}</td>
+                  <td class="mono">${r.siteIncidents} (${r.unplannedIncidents} unpl.)</td>
+                  <td class="mono">${r.sleepingSuspects}</td>
+                  <td class="mono">${p?.nonNullCount != null ? Number(p.nonNullCount).toLocaleString() : "--"}</td>
+                </tr>
+              `;
+            })
+            .join("")}
+        </tbody>
+      </table>
+    </div>
+  `;
+}
+
+/* =========================================================================
+   5. SPLIT-SCREEN INVESTIGATION WORKBENCH & INSPECTOR
+   ========================================================================= */
+function switchTab(tab) {
+  state.activeTab = tab;
+  updateTabButtons();
+  renderActiveFilterChips();
+  renderTables();
+  renderInspector();
+}
+
+function updateTabButtons() {
+  const isInc = state.activeTab === "incidents";
+  el["tab-incidents"].classList.toggle("active", isInc);
+  el["tab-sleeping"].classList.toggle("active", !isInc);
+  el["tab-incidents"].setAttribute("aria-selected", String(isInc));
+  el["tab-sleeping"].setAttribute("aria-selected", String(!isInc));
+  el["filter-classification"].disabled = !isInc;
+}
+
+function computeIncidentSeverity(inc) {
+  if (inc.classification === "PLANNED") return "PLANNED";
+  const cellCount = (inc.affectedCellIds || []).length;
+  if (inc.durationMinutes >= 60 || cellCount >= 2) return "CRITICAL";
+  return "HIGH";
+}
+
+function getSearchFilteredIncidents() {
+  const q = state.filters.search.toLowerCase();
+  if (!q) return state.incidentsFiltered;
+  return state.incidentsFiltered.filter((inc) => {
+    const haystack = [
+      inc.incidentId,
+      inc.siteId,
+      inc.cluster,
+      inc.vendor,
+      inc.classification,
+      inc.maintenanceTicket,
+      ...(inc.affectedCellIds || []),
+    ]
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase();
+    return haystack.includes(q);
+  });
+}
+
+function getSearchFilteredSleeping() {
+  const q = state.filters.search.toLowerCase();
+  if (!q) return state.sleepingFiltered;
+  return state.sleepingFiltered.filter((sc) => {
+    const haystack = [sc.cellId, sc.siteId, sc.cluster, sc.vendor, sc.confidence, sc.detectionReason]
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase();
+    return haystack.includes(q);
+  });
+}
+
+function applyLocalAndRenderTables() {
+  renderActiveFilterChips();
+  renderTables();
+  renderInspector();
+}
+
+function renderActiveFilterChips() {
+  const bar = el["active-filters-bar"];
+  const chips = [];
+  if (state.filters.cluster) chips.push({ key: "cluster", label: `Cluster: ${state.filters.cluster}` });
+  if (state.filters.vendor) chips.push({ key: "vendor", label: `Vendor: ${state.filters.vendor}` });
+  if (state.filters.site) chips.push({ key: "site", label: `Site: ${state.filters.site}` });
+  if (state.filters.classification) chips.push({ key: "classification", label: `Class: ${state.filters.classification}` });
+  if (state.filters.search) chips.push({ key: "search", label: `Search: "${state.filters.search}"` });
+
+  if (!chips.length) {
+    bar.innerHTML = `<span class="filter-none-label">No active filters (showing full dataset)</span>`;
+    return;
+  }
+
+  bar.innerHTML = chips
+    .map(
+      (c) => `
+      <span class="active-filter-chip">
+        <span>${escapeHtml(c.label)}</span>
+        <button type="button" data-filter-key="${escapeHtml(c.key)}" aria-label="Remove ${escapeHtml(c.label)}">&times;</button>
+      </span>
+    `
+    )
+    .join("");
+
+  bar.querySelectorAll("button[data-filter-key]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const k = btn.dataset.filterKey;
+      state.filters[k] = "";
+      if (k === "search") {
+        el["search-input"].value = "";
+        applyLocalAndRenderTables();
+      } else {
+        const selectMap = {
+          cluster: el["filter-cluster"],
+          vendor: el["filter-vendor"],
+          site: el["filter-site"],
+          classification: el["filter-classification"],
+        };
+        if (selectMap[k]) selectMap[k].value = "";
+        refreshFilteredTables();
+      }
+    });
+  });
+}
+
+function setLeftState(mode, message = "") {
+  const box = el["left-state-box"];
+  const tableWrap = el["left-table-container"];
+  if (!mode) {
+    box.classList.add("hidden");
+    box.className = "state-box hidden";
+    tableWrap.classList.remove("hidden");
+    return;
+  }
+  box.className = `state-box ${mode}`;
+  box.textContent = message;
+  box.classList.remove("hidden");
+  tableWrap.classList.add("hidden");
+}
+
+function renderTables() {
+  const incRows = getSearchFilteredIncidents();
+  const sleepRows = getSearchFilteredSleeping();
+
+  el["tab-incidents-count"].textContent = String(incRows.length);
+  el["tab-sleeping-count"].textContent = String(sleepRows.length);
+
+  if (state.activeTab === "incidents") {
+    el["incidents-table"].classList.remove("hidden");
+    el["sleeping-table"].classList.add("hidden");
+
+    if (!incRows.length) {
+      setLeftState(
+        "empty",
+        state.incidentsAll.length
+          ? "No incidents match your active filters or search query."
+          : "No site incidents loaded yet. Click Run Analysis."
+      );
+      el["incidents-tbody"].innerHTML = "";
+      return;
+    }
+
+    if (!incRows.some((r) => r.incidentId === state.selectedIncidentId)) {
+      state.selectedIncidentId = incRows[0].incidentId;
+    }
+
+    setLeftState(null);
+    el["incidents-tbody"].innerHTML = incRows
+      .map((inc) => {
+        const sev = computeIncidentSeverity(inc);
+        const sevClass = sev === "CRITICAL" ? "badge-red" : sev === "HIGH" ? "badge-amber" : "badge-cyan";
+        const clsBadge = inc.classification === "UNPLANNED" ? "badge-red" : "badge-cyan";
+        const selectedClass = inc.incidentId === state.selectedIncidentId ? " selected" : "";
+        return `
+          <tr class="${selectedClass}" data-id="${escapeHtml(inc.incidentId)}">
+            <td class="mono strong">${escapeHtml(inc.incidentId)}</td>
+            <td><span class="badge ${sevClass}">${sev}</span></td>
+            <td class="mono">${escapeHtml(inc.siteId)}</td>
+            <td>${escapeHtml(inc.cluster)}</td>
+            <td>${escapeHtml(inc.vendor)}</td>
+            <td class="mono compact-ts">${escapeHtml(formatShortWindow(inc.startTimestamp, inc.endTimestamp))}</td>
+            <td class="mono">${inc.durationMinutes}m</td>
+            <td class="mono">${(inc.affectedCellIds || []).length}</td>
+            <td><span class="badge ${clsBadge}">${escapeHtml(inc.classification)}</span></td>
+          </tr>
+        `;
+      })
+      .join("");
+
+    el["incidents-tbody"].querySelectorAll("tr").forEach((tr) => {
+      tr.addEventListener("click", () => {
+        state.selectedIncidentId = tr.dataset.id;
+        renderTables();
+        renderInspector();
+        updateIncidentTimelineHighlight();
+      });
+    });
+  } else {
+    el["incidents-table"].classList.add("hidden");
+    el["sleeping-table"].classList.remove("hidden");
+
+    if (!sleepRows.length) {
+      setLeftState(
+        "empty",
+        state.sleepingAll.length
+          ? "No sleeping-cell suspects match your active filters or search query."
+          : "No sleeping-cell suspects loaded yet. Click Run Analysis."
+      );
+      el["sleeping-tbody"].innerHTML = "";
+      return;
+    }
+
+    if (!sleepRows.some((r) => r.cellId === state.selectedSleepingCellId)) {
+      state.selectedSleepingCellId = sleepRows[0].cellId;
+    }
+
+    setLeftState(null);
+    el["sleeping-tbody"].innerHTML = sleepRows
+      .map((sc) => {
+        const confClass = sc.confidence === "HIGH" ? "badge-red" : "badge-amber";
+        const selectedClass = sc.cellId === state.selectedSleepingCellId ? " selected" : "";
+        return `
+          <tr class="${selectedClass}" data-id="${escapeHtml(sc.cellId)}">
+            <td class="mono strong">${escapeHtml(sc.cellId)}</td>
+            <td class="mono">${escapeHtml(sc.siteId)}</td>
+            <td>${escapeHtml(sc.cluster)}</td>
+            <td>${escapeHtml(sc.vendor)}</td>
+            <td class="mono">${Number(sc.day1TrafficGb).toFixed(2)}</td>
+            <td class="mono">${Number(sc.day2TrafficGb).toFixed(2)}</td>
+            <td class="mono danger-text">${Number(sc.trafficChangePercent).toFixed(1)}%</td>
+            <td class="mono">${sc.busyZeroIntervals}</td>
+            <td><span class="badge ${confClass}">${escapeHtml(sc.confidence)}</span></td>
+          </tr>
+        `;
+      })
+      .join("");
+
+    el["sleeping-tbody"].querySelectorAll("tr").forEach((tr) => {
+      tr.addEventListener("click", () => {
+        state.selectedSleepingCellId = tr.dataset.id;
+        renderTables();
+        renderInspector();
+      });
+    });
+  }
+}
+
+function renderInspector() {
+  destroyChart("inspectorMini");
+
+  if (state.activeTab === "incidents") {
+    const inc = getSearchFilteredIncidents().find((i) => i.incidentId === state.selectedIncidentId);
+    if (!inc) {
+      el["inspector-kicker"].textContent = "Incident Inspector";
+      el["inspector-title"].textContent = "Select an incident row or timeline bar";
+      el["inspector-badges"].innerHTML = "";
+      el["inspector-empty"].classList.remove("hidden");
+      el["inspector-content"].classList.add("hidden");
+      el["inspector-content"].innerHTML = "";
+      return;
+    }
+
+    const sev = computeIncidentSeverity(inc);
+    const sevBadge = sev === "CRITICAL" ? "badge-red" : sev === "HIGH" ? "badge-amber" : "badge-cyan";
+    const clsBadge = inc.classification === "UNPLANNED" ? "badge-red" : "badge-cyan";
+    const totalDownIntervals = (inc.cellIncidents || []).reduce(
+      (sum, c) => sum + (Number(c.downIntervalCount) || 0),
+      0
+    );
+
+    el["inspector-kicker"].textContent = `Incident Inspector • ${inc.cluster} • ${inc.vendor}`;
+    el["inspector-title"].textContent = `${inc.incidentId} — Site ${inc.siteId}`;
+    el["inspector-badges"].innerHTML = `
+      <span class="badge ${sevBadge}">${sev}</span>
+      <span class="badge ${clsBadge}">${escapeHtml(inc.classification)}</span>
+    `;
+    el["inspector-empty"].classList.add("hidden");
+    el["inspector-content"].classList.remove("hidden");
+
+    el["inspector-content"].innerHTML = `
+      <div class="detail-grid">
+        <div class="detail-cell"><div class="detail-k">Site / Cluster</div><div class="detail-v mono">${escapeHtml(inc.siteId)} / ${escapeHtml(inc.cluster)}</div></div>
+        <div class="detail-cell"><div class="detail-k">Vendor</div><div class="detail-v">${escapeHtml(inc.vendor)}</div></div>
+        <div class="detail-cell"><div class="detail-k">Start (UTC)</div><div class="detail-v mono">${escapeHtml(formatUtcTimestamp(inc.startTimestamp))}</div></div>
+        <div class="detail-cell"><div class="detail-k">End Exclusive (UTC)</div><div class="detail-v mono">${escapeHtml(formatUtcTimestamp(inc.endTimestamp))}</div></div>
+        <div class="detail-cell"><div class="detail-k">Duration</div><div class="detail-v mono">${inc.durationMinutes} minutes</div></div>
+        <div class="detail-cell"><div class="detail-k">Down Cell-Intervals</div><div class="detail-v mono">${totalDownIntervals} (across ${(inc.affectedCellIds || []).length} cells)</div></div>
+        <div class="detail-cell"><div class="detail-k">Maintenance Ticket</div><div class="detail-v mono">${escapeHtml(inc.maintenanceTicket || "None matching site/window")}</div></div>
+        <div class="detail-cell"><div class="detail-k">Activity</div><div class="detail-v">${escapeHtml(inc.maintenanceActivity || "Unplanned outage (no enclosing maintenance)")}</div></div>
+      </div>
+
+      <div>
+        <div class="subtable-title">Affected Cells</div>
+        <div class="chip-list">
+          ${(inc.affectedCellIds || []).map((cid) => `<span class="cell-chip">${escapeHtml(cid)}</span>`).join("")}
+        </div>
+      </div>
+
+      <div>
+        <div class="subtable-title">Cell-Level Outage Breakdown</div>
+        <div class="inspector-mini-chart-box">
+          <div class="inspector-mini-chart-wrap"><canvas id="inspector-mini-canvas"></canvas></div>
+        </div>
+      </div>
+
+      <div>
+        <div class="subtable-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Cell Inc.</th>
+                <th>Cell ID</th>
+                <th>Window (UTC)</th>
+                <th>Down Int.</th>
+                <th>Duration</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${(inc.cellIncidents || [])
+                .map(
+                  (ci) => `
+                <tr>
+                  <td class="mono">${escapeHtml(ci.incidentId)}</td>
+                  <td class="mono strong">${escapeHtml(ci.cellId)}</td>
+                  <td class="mono">${escapeHtml(formatShortWindow(ci.startTimestamp, ci.endTimestamp))}</td>
+                  <td class="mono">${ci.downIntervalCount}</td>
+                  <td class="mono">${ci.durationMinutes}m</td>
+                </tr>`
+                )
+                .join("")}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+
+    renderIncidentMiniChart(inc);
+  } else {
+    const sc = getSearchFilteredSleeping().find((s) => s.cellId === state.selectedSleepingCellId);
+    if (!sc) {
+      el["inspector-kicker"].textContent = "Sleeping-Cell Inspector";
+      el["inspector-title"].textContent = "Select a sleeping-cell suspect";
+      el["inspector-badges"].innerHTML = "";
+      el["inspector-empty"].classList.remove("hidden");
+      el["inspector-content"].classList.add("hidden");
+      el["inspector-content"].innerHTML = "";
+      return;
+    }
+
+    const confClass = sc.confidence === "HIGH" ? "badge-red" : "badge-amber";
+    el["inspector-kicker"].textContent = `Sleeping-Cell Inspector • ${sc.cluster} • ${sc.vendor}`;
+    el["inspector-title"].textContent = `${sc.cellId} — Site ${sc.siteId}`;
+    el["inspector-badges"].innerHTML = `
+      <span class="badge ${confClass}">${escapeHtml(sc.confidence)} CONFIDENCE</span>
+      <span class="badge badge-red">${Number(sc.trafficChangePercent).toFixed(2)}%</span>
+    `;
+    el["inspector-empty"].classList.add("hidden");
+    el["inspector-content"].classList.remove("hidden");
+
+    el["inspector-content"].innerHTML = `
+      <div class="detail-grid">
+        <div class="detail-cell"><div class="detail-k">Day 1 Traffic</div><div class="detail-v mono">${Number(sc.day1TrafficGb).toFixed(2)} GB (${Number(sc.day1AvgMbPerInterval).toFixed(2)} MB/int)</div></div>
+        <div class="detail-cell"><div class="detail-k">Day 2 Traffic</div><div class="detail-v mono">${Number(sc.day2TrafficGb).toFixed(2)} GB (${Number(sc.trafficChangePercent).toFixed(2)}%)</div></div>
+        <div class="detail-cell"><div class="detail-k">Busy Zero Intervals</div><div class="detail-v mono">${sc.busyZeroIntervals} / ${sc.totalAvailableZeroIntervals} total avail zeros</div></div>
+        <div class="detail-cell"><div class="detail-k">Longest Consecutive Streak</div><div class="detail-v mono">${sc.maxConsecutiveZeroIntervals} intervals (${sc.maxConsecutiveZeroIntervals * 5} min)</div></div>
+        <div class="detail-cell"><div class="detail-k">Zero Window (UTC)</div><div class="detail-v mono">${escapeHtml(formatShortWindow(sc.zeroWindowStart, sc.zeroWindowEnd))}</div></div>
+        <div class="detail-cell"><div class="detail-k">Intervals &amp; Gaps</div><div class="detail-v mono">D1: ${sc.day1AvailableIntervals} • D2: ${sc.day2AvailableIntervals} • Missing: ${sc.missingDay2Intervals}</div></div>
+      </div>
+
+      <div>
+        <div class="subtable-title">Day 1 vs Day 2 Traffic Comparison</div>
+        <div class="inspector-mini-chart-box">
+          <div class="inspector-mini-chart-wrap"><canvas id="inspector-mini-canvas"></canvas></div>
+        </div>
+      </div>
+
+      <div>
+        <div class="subtable-title">Confidence Rules &amp; Evidence</div>
+        <div class="evidence-box">
+          <div><strong>Rule:</strong> ${escapeHtml(sc.confidenceRules || "--")}</div>
+          <div><strong>Reason:</strong> ${escapeHtml(sc.detectionReason || "--")}</div>
+          <div><strong>Evidence:</strong> ${escapeHtml(sc.evidence || "--")}</div>
+        </div>
+      </div>
+
+      <div>
+        <div class="subtable-title">Zero-Traffic Streaks (Day 2 UTC)</div>
+        <div class="subtable-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Start (UTC)</th>
+                <th>End (UTC)</th>
+                <th>Intervals</th>
+                <th>Duration</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${(sc.streaks || [])
+                .map(
+                  (st) => `
+                <tr>
+                  <td class="mono">${escapeHtml(formatUtcTimestamp(st.startTimestamp))}</td>
+                  <td class="mono">${escapeHtml(formatUtcTimestamp(st.endTimestamp))}</td>
+                  <td class="mono">${st.intervalCount}</td>
+                  <td class="mono">${st.durationMinutes}m</td>
+                </tr>`
+                )
+                .join("")}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+
+    renderSleepingMiniChart(sc);
+  }
+}
+
+function renderIncidentMiniChart(inc) {
+  const canvas = document.getElementById("inspector-mini-canvas");
+  if (!canvas || typeof Chart === "undefined") return;
+  const cells = inc.cellIncidents || [];
+  if (!cells.length) return;
+
+  state.charts.inspectorMini = new Chart(canvas.getContext("2d"), {
+    type: "bar",
+    data: {
+      labels: cells.map((c) => c.cellId),
+      datasets: [
+        {
+          label: "Outage Duration (min)",
+          data: cells.map((c) => Number(c.durationMinutes) || 0),
+          backgroundColor: inc.classification === "UNPLANNED" ? PALETTE.red : PALETTE.cyan,
+          borderRadius: 4,
+        },
+        {
+          label: "Consecutive Down Intervals",
+          data: cells.map((c) => Number(c.downIntervalCount) || 0),
+          backgroundColor: PALETTE.amber,
+          borderRadius: 4,
+        },
+      ],
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      scales: {
+        y: { beginAtZero: true },
+      },
+    },
+  });
+}
+
+function renderSleepingMiniChart(sc) {
+  const canvas = document.getElementById("inspector-mini-canvas");
+  if (!canvas || typeof Chart === "undefined") return;
+
+  state.charts.inspectorMini = new Chart(canvas.getContext("2d"), {
+    type: "bar",
+    data: {
+      labels: ["Day 1 Baseline (GB)", "Day 2 Observed (GB)"],
+      datasets: [
+        {
+          label: `${sc.cellId} Traffic Volume (GB)`,
+          data: [Number(sc.day1TrafficGb) || 0, Number(sc.day2TrafficGb) || 0],
+          backgroundColor: [PALETTE.cyan, PALETTE.red],
+          borderRadius: 5,
+          barThickness: 28,
+        },
+      ],
+    },
+    options: {
+      indexAxis: "y",
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: { legend: { display: false } },
+      scales: {
+        x: { beginAtZero: true, title: { display: true, text: "Traffic (GB)" } },
+      },
+    },
+  });
+}
+
+/* =========================================================================
+   6. SHIFT HANDOVER SUMMARY, CSV EXPORTS, COPY & PRINT
+   ========================================================================= */
+function renderHandoverSummary() {
+  const clean = state.analyticsSummary?.cleanReadings ?? 0;
+  const totalGb = state.analyticsSummary?.totalTrafficGb ?? 0;
+  const meanPrb = state.analyticsSummary?.meanPrbPercent ?? 0;
+  const unplanned = state.incidentsAll.filter((i) => i.classification === "UNPLANNED").length;
+  const planned = state.incidentsAll.length - unplanned;
+  const suspectIds = state.sleepingAll.map((s) => s.cellId).join(", ") || "None";
+
+  el["summary-status-tag"].textContent = clean > 0 ? "SNAPSHOT READY" : "AWAITING RUN";
+  el["handover-summary-body"].innerHTML = `
+    <div class="brief-card">
+      <div class="brief-k">Canonical Readings &amp; Volume</div>
+      <div class="brief-v">${clean ? `${clean.toLocaleString()} clean rows • ${Number(totalGb).toFixed(2)} GB` : "Not loaded"}</div>
+    </div>
+    <div class="brief-card">
+      <div class="brief-k">Mean Normalized PRB</div>
+      <div class="brief-v">${clean ? `${Number(meanPrb).toFixed(2)}% (CHARLIE scaled x100)` : "--"}</div>
+    </div>
+    <div class="brief-card">
+      <div class="brief-k">Site Incidents (3+ Interval Rule)</div>
+      <div class="brief-v">${state.incidentsAll.length} site-level (${unplanned} UNPLANNED / ${planned} PLANNED)</div>
+    </div>
+    <div class="brief-card">
+      <div class="brief-k">Sleeping-Cell Suspects (${state.sleepingAll.length})</div>
+      <div class="brief-v mono">${escapeHtml(suspectIds)}</div>
+    </div>
+  `;
+}
+
+function buildHandoverBriefText() {
+  const clean = state.analyticsSummary?.cleanReadings ?? 0;
+  const totalGb = state.analyticsSummary?.totalTrafficGb ?? 0;
+  const meanPrb = state.analyticsSummary?.meanPrbPercent ?? 0;
+  const unplannedList = state.incidentsAll.filter((i) => i.classification === "UNPLANNED");
+  const plannedCount = state.incidentsAll.length - unplannedList.length;
+  const pipe = state.pipelineStatus;
+
+  const lines = [
+    `=== NOC-3725 NIGHT-SHIFT HANDOVER BRIEF ===`,
+    `Handover Reference : ${state.handoverRef}`,
+    `Generated At (UTC) : ${new Date().toISOString()}`,
+    `Pipeline Status    : ${pipe?.state || "READY"} (${pipe?.workers || 4} workers, ${pipe?.durationMs ?? "--"} ms, ${pipe?.rowsPerSecond ? Math.round(pipe.rowsPerSecond) : "--"} rows/sec)`,
+    `Clean KPI Readings : ${clean.toLocaleString()}`,
+    `Total Traffic (R3) : ${Number(totalGb).toFixed(2)} GB`,
+    `Mean PRB (R7)      : ${Number(meanPrb).toFixed(2)}%`,
+    `Site Incidents     : ${state.incidentsAll.length} total (${unplannedList.length} UNPLANNED, ${plannedCount} PLANNED)`,
+    `Sleeping Suspects  : ${state.sleepingAll.length} (${state.sleepingAll.map((s) => `${s.cellId} ${Number(s.trafficChangePercent).toFixed(1)}% [${s.confidence}]`).join("; ") || "None"})`,
+    ``,
+    `Top Unplanned Site Incidents:`,
+    ...unplannedList.slice(0, 8).map(
+      (i) => ` - ${i.incidentId} | Site ${i.siteId} (${i.cluster}/${i.vendor}) | ${i.durationMinutes}m | Cells: ${(i.affectedCellIds || []).join(",")}`
+    ),
+  ];
+  return lines.join("\n");
+}
+
+async function handleCopyHandoverSummary() {
+  const text = buildHandoverBriefText();
+  try {
+    await navigator.clipboard.writeText(text);
+    const original = el["copy-handover-btn"].textContent;
+    el["copy-handover-btn"].textContent = "Copied!";
+    showBanner("success", "Shift handover brief copied to clipboard.");
+    setTimeout(() => {
+      el["copy-handover-btn"].textContent = original;
+    }, 1800);
+  } catch (err) {
+    showBanner("error", `Clipboard copy unavailable: ${err.message}`);
+  }
+}
+
+function handlePrintHandover() {
+  if (el["print-meta"]) {
+    el["print-meta"].textContent = `Handover Ref: ${state.handoverRef} | Generated: ${new Date().toISOString()} | Clean Rows: ${(state.analyticsSummary?.cleanReadings ?? 0).toLocaleString()} | Site Incidents: ${state.incidentsAll.length} | Sleeping Suspects: ${state.sleepingAll.length}`;
+  }
+  window.print();
+}
+
+function csvCell(val) {
+  const str = val === null || val === undefined ? "" : String(val);
+  if (/[",\n\r]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+function downloadCsv(filename, headers, rows) {
+  const csv = [headers.map(csvCell).join(","), ...rows.map((r) => r.map(csvCell).join(","))].join("\r\n");
+  const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
+function exportIncidentsCsv() {
+  const rows = getSearchFilteredIncidents();
+  if (!rows.length) {
+    showBanner("info", "No filtered incident records to export.");
+    return;
+  }
+  const headers = [
+    "handover_ref",
+    "incident_id",
+    "severity",
+    "site_id",
+    "cluster",
+    "vendor",
+    "start_timestamp_utc",
+    "end_timestamp_utc",
+    "duration_minutes",
+    "classification",
+    "maintenance_ticket",
+    "affected_cells",
+  ];
+  const data = rows.map((inc) => [
+    state.handoverRef,
+    inc.incidentId,
+    computeIncidentSeverity(inc),
+    inc.siteId,
+    inc.cluster,
+    inc.vendor,
+    inc.startTimestamp,
+    inc.endTimestamp,
+    inc.durationMinutes,
+    inc.classification,
+    inc.maintenanceTicket || "",
+    (inc.affectedCellIds || []).join(";"),
+  ]);
+  downloadCsv("noc-3725-incidents-filtered.csv", headers, data);
+  showBanner("success", `Exported ${rows.length} filtered incident record(s) to CSV.`);
+}
+
+function exportSleepingCsv() {
+  const rows = getSearchFilteredSleeping();
+  if (!rows.length) {
+    showBanner("info", "No filtered sleeping-cell suspects to export.");
+    return;
+  }
+  const headers = [
+    "handover_ref",
+    "cell_id",
+    "site_id",
+    "cluster",
+    "vendor",
+    "day1_traffic_gb",
+    "day2_traffic_gb",
+    "traffic_change_percent",
+    "busy_zero_intervals",
+    "max_consecutive_zero_intervals",
+    "missing_day2_intervals",
+    "confidence",
+    "confidence_rules",
+  ];
+  const data = rows.map((sc) => [
+    state.handoverRef,
+    sc.cellId,
+    sc.siteId,
+    sc.cluster,
+    sc.vendor,
+    sc.day1TrafficGb,
+    sc.day2TrafficGb,
+    sc.trafficChangePercent,
+    sc.busyZeroIntervals,
+    sc.maxConsecutiveZeroIntervals,
+    sc.missingDay2Intervals,
+    sc.confidence,
+    sc.confidenceRules,
+  ]);
+  downloadCsv("noc-3725-sleeping-cells-filtered.csv", headers, data);
+  showBanner("success", `Exported ${rows.length} filtered sleeping-cell suspect(s) to CSV.`);
+}
+
+/* =========================================================================
+   FORMATTING & SANITIZATION HELPERS
+   ========================================================================= */
+function round2(n) {
+  return Math.round((Number(n) || 0) * 100) / 100;
+}
+
+function formatUtcTimestamp(ts) {
+  if (!ts) return "--";
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return String(ts);
+  return d.toISOString().replace("T", " ").slice(0, 19) + "Z";
+}
+
+function formatShortHourUtc(ms) {
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return "--";
+  return d.toISOString().slice(5, 16).replace("T", " ") + "Z";
+}
+
+function formatShortWindow(startTs, endTs) {
+  if (!startTs || !endTs) return "--";
+  const s = new Date(startTs);
+  const e = new Date(endTs);
+  if (Number.isNaN(s.getTime()) || Number.isNaN(e.getTime())) return `${startTs} -> ${endTs}`;
+  const sStr = s.toISOString().slice(5, 16).replace("T", " ");
+  const eStr = e.toISOString().slice(11, 16);
+  return `${sStr}..${eStr}Z`;
+}
+
+function escapeHtml(str) {
+  if (str === null || str === undefined) return "";
+  return String(str)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
